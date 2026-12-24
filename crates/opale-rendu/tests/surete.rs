@@ -266,8 +266,10 @@ fn a_failing_card_loses_nothing() {
             "panne à l'appel {fail_at} : l'écran diffère du témoin"
         );
     }
+    // Les trois zones abîmées se fondent en une passe : ouverture, trois
+    // tirages, fermeture, présentation — chacun de ces appels a échoué.
     assert!(
-        failures >= 8,
+        failures >= 6,
         "{failures} pannes seulement : l'essai ne couvre pas l'image"
     );
 }

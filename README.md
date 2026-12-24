@@ -13,8 +13,11 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.6.0** — six jalons. Le dernier apporte le premier effet : le
-**verre dépoli**, un flou gaussien séparable en deux passes de ce qu'une
+**État : 0.7.0** — sept jalons. Le dernier porte sur la cadence : le
+planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
+rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
+image sur la carte (section « Cadence »). Le précédent a apporté le premier
+effet : le **verre dépoli**, un flou gaussien séparable en deux passes de ce qu'une
 couche a derrière elle, avec sa référence logicielle en entiers ; sur la
 carte de la machine, transparences et flous compris, l'écran relu reste
 **identique au pixel** à la référence (tolérance 0, voir « Le banc »).
@@ -316,6 +319,27 @@ conversion en 8 bits. Les deux passes du flou écrivent sans mélange, et
 l'image intermédiaire est en 8 bits comme l'écran : la seconde passe lit
 exactement ce que la référence lit.
 
+### Cadence : ne recomposer que ce qui est abîmé
+
+- Au repos, l'image est vide et la carte n'est pas appelée.
+- Une passe par zone abîmée. Deux zones dont le rectangle englobant ne
+  coûte **pas plus de pixels** qu'elles deux sont fondues, jusqu'à point
+  fixe : des zones qui se recouvrent ne sont pas recomposées deux fois,
+  des zones éloignées restent deux petites passes (jamais leur englobant).
+  Au-delà de 16 zones retenues, elles sont fondues dans leur englobant.
+- Dans une passe, rien n'est tiré de ce que recouvre entièrement un aplat
+  opaque (alpha 255, opacité 255) placé plus haut, ni le flou de cet aplat
+  s'il est un verre. Une surface n'est jamais tenue pour opaque : la scène
+  ne connaît pas ses pixels (un indicateur d'opacité déclaré par le client
+  serait à juger avant d'être cru ; il n'existe pas).
+
+Essais (`crates/opale-scene/tests/cadence.rs`) : coût exact d'un petit
+changement, deux changements éloignés, recouvrants, en croix, en chaîne ;
+400 jeux de zones au hasard (tout ce qui est abîmé est couvert, aucune
+paire de passes ne se fondrait sans surcoût, jamais plus cher que les
+demandes prises une à une) ; l'occultation. L'identité au pixel des 300
+scènes au hasard tient avec ces deux économies.
+
 Ce que la scène ne porte pas : ni transition, ni rognage à pans, ni mise à
 l'échelle, ni plusieurs écrans.
 
@@ -431,7 +455,7 @@ qu'elle **dessine** est jugé par le banc, sur une vraie carte.
 ```
 ./check.sh --carte                              # la porte, puis tout le banc
 cargo run --release -p opale-banc -- tout       # le banc seul
-cargo run --release -p opale-banc -- triangle | anneau | composition [scènes]
+cargo run --release -p opale-banc -- triangle | anneau | composition [scènes] | cadence
 ```
 
 `opale-banc` lance un `virgl_test_server --venus` à lui (prise et journal
@@ -470,7 +494,9 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   5 204 flous en deux passes (3 189 668 pixels floutés). Environ 632 000
   commandes Venus, 90 s, charge moyenne de la machine 10,8. Contrôle fait
   à la main : en laissant le flou lire un texel au-delà de son rectangle,
-  la première scène échoue à son 18e pas. Les scènes portent des couches translucides, des
+  la première scène échoue à son 18e pas. À la 0.7.0, l'occultation
+  retire les tirages cachés : la même campagne joue 11 062 tirages
+  translucides et 5 073 flous, toujours à écart 0. Les scènes portent des couches translucides, des
   surfaces non prémultipliées, absentes ou trop petites, des mises à jour
   par zone, des couches du système, des écrans jusqu'à 160 pixels ;
 - **l'arrondi du nuanceur est ce qui rend l'identité possible** : sans lui
@@ -502,6 +528,55 @@ Vulkan de l'hôte fait de même pour ses propres projections. Sur Silex, la
 projection d'une mémoire de carte devra être sans cache, ou chassée de même :
 c'est écrit dans les demandes à Quartz et à Basalte.
 
+### Cadence : la durée d'une image
+
+`opale-banc cadence` joue un bureau de 1280 × 800 (fond, une fenêtre
+opaque, une fenêtre translucide, une barre en verre dépoli, un pointeur)
+dans trois régimes de 200 images, chacune chronométrée de la modification
+de la scène jusqu'à la barrière levée par la carte. La même suite est jouée
+sur la carte logicielle : l'écran final de chaque régime est identique au
+pixel. Mesure du 2026-12-24, carte « Intel(R) Graphics (ARL) » :
+
+| Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile | Min. – max. |
+|---|---|---|---|---|---|
+| le pointeur bouge | 399 | 27 | 2,27 ms | 3,15 ms | 1,89 – 5,43 ms |
+| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 4,56 ms | 6,85 ms | 2,76 – 9,70 ms |
+| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 3,51 ms | 4,38 ms | 2,43 – 7,05 ms |
+
+**Charge de la machine pendant la mesure** : charge moyenne 12,9 (1 min),
+11,1 (5 min), 5,3 (15 min) sur une machine de travail occupée par d'autres
+tâches ; le banc lui-même était borné à trois cœurs. Ces durées sont donc
+pessimistes et bruitées ; ce sont des mesures, pas des seuils, et la porte
+n'en juge aucune.
+
+Ce qu'elles disent, honnêtement :
+
+- les médianes et les 95es centiles tiennent dans les 20 ms d'une image à
+  50 par seconde (décision provisoire Q5), sur ce banc, sous cette charge ;
+  **pas tous les maximums** : une seconde mesure le même jour (charge
+  moyenne 8,7 à 9,4, jouée à la suite des 300 scènes) a donné pour l'écran
+  entier une médiane de 7,62 ms, un 95e centile de 15,24 ms et un maximum
+  de 20,29 ms, les deux autres régimes restant à 1,96 et 4,03 ms de
+  médiane. La dispersion d'une mesure à l'autre est donc du simple au
+  double sur le rendu complet ; rien n'est garanti sur le pire cas ;
+- **la durée ne suit pas le nombre de pixels** : recomposer 399 pixels ou
+  1 024 000 coûte du même ordre. Sur ce banc l'image est dominée par les
+  allers-retours du transport (chaque commande à réponse est attendue ;
+  la barrière est relue toutes les 1,5 ms), pas par le remplissage, que
+  cette carte fait en bien moins d'une milliseconde. Le gain des zones
+  abîmées se lit dans la colonne des pixels — donc en énergie et en bande
+  passante mémoire — pas dans celle des millisecondes ;
+- le régime « fenêtre » est le plus lent parce qu'un téléversement est une
+  soumission de plus, attendue elle aussi ;
+- rien de cela ne vaut pour Silex : vtest n'est pas virtio-gpu, et la
+  cadence réelle dépendra du transport de Quartz et de l'échange à la
+  trame. Ce qui se transposera : le nombre de commandes et de pixels par
+  image.
+
+Pistes notées, non faites : grouper les commandes sans réponse et n'attendre
+qu'à la présentation ; attendre la barrière par notification plutôt que par
+relecture.
+
 **Ce qui n'est pas prouvé** :
 
 - rien sur Silex : vtest tient la place de virtio-gpu, de Quartz et du
@@ -510,7 +585,9 @@ c'est écrit dans les demandes à Quartz et à Basalte.
   Le mélange d'une carte est en flottants ou en virgule fixe selon le
   matériel : une autre carte peut différer d'un niveau, et il faudra alors
   dire la tolérance. Le banc prend la tolérance en paramètre ;
-- la présentation (balayage), la cadence, la durée d'une image ;
+- la présentation (balayage) et une cadence tenue dans le temps : le banc
+  mesure la durée d'une image, il n'y a ni échange à la trame ni horloge
+  d'affichage (c'est l'affaire de Quartz, voir les demandes) ;
 - un seul effet, le verre dépoli à rayon fixe : ni transition, ni flou
   réglable, ni mise à l'échelle (donc pas d'échantillonneur bilinéaire) ;
 - les couches de validation de Vulkan ne sont pas installées sur la machine

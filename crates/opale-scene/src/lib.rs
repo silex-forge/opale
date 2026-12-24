@@ -27,6 +27,11 @@ pub const MAX_LAYERS: usize = 64;
 /// dans leur rectangle englobant.
 pub const MAX_DAMAGE: usize = 16;
 
+/// Le nombre de pixels d'un rectangle.
+fn area(rect: &Rect) -> u64 {
+    u64::from(rect.w).saturating_mul(u64::from(rect.h))
+}
+
 /// Un rectangle en pixels entiers ; `x` et `y` peuvent être négatifs (une
 /// couche peut dépasser de l'écran).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -528,6 +533,22 @@ impl Scene {
                 zones.insert(first, merged);
                 changed = true;
             }
+            // Deux zones dont le rectangle englobant ne coûte pas plus de
+            // pixels qu'elles deux n'en font qu'une : rien n'est recomposé
+            // deux fois pour rien, et c'est une passe de moins.
+            let worth = zones.iter().enumerate().find_map(|(i, a)| {
+                let rest = zones.iter().enumerate().skip(i.saturating_add(1));
+                rest.into_iter()
+                    .find(|(_, b)| area(&a.union(b)) <= area(a).saturating_add(area(b)))
+                    .map(|(j, b)| (i, j, a.union(b)))
+            });
+            if let Some((i, j, merged)) = worth {
+                zones.remove(j);
+                if let Some(zone) = zones.get_mut(i) {
+                    *zone = merged;
+                }
+                changed = true;
+            }
             if !changed {
                 return zones;
             }
@@ -536,12 +557,24 @@ impl Scene {
 
     fn draws(&self, clip: &Rect) -> Vec<Draw> {
         let mut draws = Vec::new();
-        for layer in &self.layers {
+        // La couche la plus haute qui recouvre toute la zone d'un aplat
+        // opaque : rien de ce qui est dessous ne se verrait, ni son propre
+        // flou. Une surface n'est jamais tenue pour opaque : la scène ne
+        // connaît pas ses pixels.
+        let cover = self.layers.iter().rposition(|l| {
+            l.opacity == u8::MAX
+                && matches!(l.content, Content::Fill(c) if c >= 0xFF00_0000)
+                && l.rect.contains(clip)
+        });
+        for (rank, layer) in self.layers.iter().enumerate() {
+            if cover.is_some_and(|cover| rank < cover) {
+                continue;
+            }
             let dst = layer.rect.intersect(clip);
             if dst.is_empty() || layer.opacity == 0 {
                 continue;
             }
-            if layer.material == Material::Blur {
+            if layer.material == Material::Blur && cover != Some(rank) {
                 // La passe contient tout le verre ([`Scene::zones`]).
                 draws.push(Draw {
                     dst: layer.rect.intersect(&self.screen),

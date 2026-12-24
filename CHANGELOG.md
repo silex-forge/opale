@@ -1,5 +1,33 @@
 # Journal des versions d'Opale
 
+## 0.7.0 — 2026-12-24 · « La cadence »
+
+Septième jalon : ne recomposer que ce qui est abîmé, et mesurer ce que
+coûte une image sur la carte.
+
+- **Planificateur** (`Scene::frame`) : deux zones abîmées dont le rectangle
+  englobant ne coûte pas plus de pixels qu'elles deux sont fondues, jusqu'à
+  point fixe, avec l'élargissement aux verres ; des zones éloignées restent
+  deux passes.
+- **Occultation** : dans une passe, rien n'est tiré sous un aplat opaque
+  qui recouvre toute la zone, ni le flou de cet aplat. Une surface n'est
+  jamais tenue pour opaque.
+- **Banc** : `opale-banc cadence` — bureau de 1280 × 800, trois régimes de
+  200 images (pointeur, carré de fenêtre, écran entier), durée par image
+  (minimum, médiane, 95e centile, maximum), pixels et commandes par image,
+  charge moyenne de la machine lue avant et après ; écran final de chaque
+  régime identique au pixel à la carte logicielle ; une image au repos ne
+  coûte aucune commande. `tout` le joue aussi.
+- Mesure du jour (charge moyenne 12,9) : médianes de 2,3 ms (pointeur),
+  4,6 ms (fenêtre) et 3,5 ms (écran entier). La durée ne suit pas le nombre
+  de pixels : le transport du banc domine. Une seconde mesure donne pour
+  l'écran entier 7,6 ms de médiane et un maximum de 20,3 ms : la dispersion
+  est forte, aucun pire cas n'est garanti. Dit au README.
+- Essais écrits avant le code et vus rouges (5 sur 8 de
+  `tests/cadence.rs`) ; 9 mutants, un survivant, un essai de plus. L'essai
+  de sûreté de la carte logicielle compte 6 appels par image au lieu de 8 :
+  ses trois zones ne font plus qu'une passe.
+
 ## 0.6.0 — 2026-12-24 · « Le verre dépoli »
 
 Sixième jalon, le premier effet : transparence par couche, puis flou

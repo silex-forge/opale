@@ -18,6 +18,7 @@
 //! diagnostic est écrit, rien n'est contourné).
 
 mod anneau;
+mod cadence;
 mod composition;
 mod serveur;
 mod sys;
@@ -201,6 +202,65 @@ fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
     Ok(true)
 }
 
+/// La charge moyenne de la machine, telle que le noyau la dit.
+fn load() -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .ok()
+        .and_then(|l| {
+            let parts: Vec<&str> = l.split_whitespace().take(3).collect();
+            (parts.len() == 3).then(|| parts.join(" "))
+        })
+        .unwrap_or_else(|| "illisible".to_owned())
+}
+
+fn cadence(dir: &Path) -> vtest::Result<bool> {
+    println!("opale-banc cadence");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    let before = load();
+    let (mesures, carte, hardware) = match cadence::run(&mut session) {
+        Ok(done) => done,
+        Err(e) if e.contains("pixel (") => {
+            println!("ÉCHEC : {e}");
+            return Ok(false);
+        }
+        Err(e) => {
+            let detail = session
+                .last_error
+                .take()
+                .map(|d| format!(" ; {}", venus::session_error("transport", d)))
+                .unwrap_or_default();
+            return Err(diagnose(&mut serveur, format!("{e}{detail}")));
+        }
+    };
+    println!(
+        "  carte : « {carte} » ({}) ; écran {}×{} ; {} images par régime ; charge moyenne de la machine (1, 5, 15 min) : {before} avant, {} après",
+        if hardware {
+            "matérielle"
+        } else {
+            "logicielle"
+        },
+        cadence::WIDTH,
+        cadence::HEIGHT,
+        cadence::FRAMES,
+        load()
+    );
+    for m in &mesures {
+        let [min, median, p95, max] = m.micros.map(|u| u as f64 / 1000.0);
+        println!(
+            "  {:?} : {} pixels recomposés par image, {} commandes Venus ; durée d'une image : médiane {median:.2} ms, 95e centile {p95:.2} ms (minimum {min:.2}, maximum {max:.2})",
+            m.regime, m.pixels, m.commands
+        );
+    }
+    if !hardware {
+        println!("NON PROUVÉ : l'hôte a rendu sans carte matérielle.");
+        return Ok(false);
+    }
+    println!(
+        "RÉUSSI : écran final de chaque régime identique au pixel à la carte logicielle ; une image au repos ne coûte aucune commande. Les durées sont des mesures, pas des seuils."
+    );
+    Ok(true)
+}
+
 fn anneau(dir: &Path) -> vtest::Result<bool> {
     println!("opale-banc anneau");
     let (mut serveur, mut session) = open(dir, anneau::SMALL, false)?;
@@ -247,9 +307,14 @@ fn main() -> ExitCode {
         "triangle" => triangle(&dir),
         "composition" => composition(&dir, scenes),
         "anneau" => anneau(&dir),
-        "tout" => (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)?))(),
+        "cadence" => cadence(&dir),
+        "tout" => {
+            (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)? & cadence(&dir)?))()
+        }
         _ => {
-            eprintln!("usage : opale-banc triangle | composition [scènes] | anneau | tout");
+            eprintln!(
+                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | tout"
+            );
             return ExitCode::from(2);
         }
     };
