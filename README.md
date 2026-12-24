@@ -13,10 +13,12 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.7.1** — sept jalons, puis les suites d'une relecture
-indépendante (section « Relecture de la 0.7.0 ») : synchronisation des
-passes d'après la spécification, carte perdue après une commande sans
-réponse, part réservée au système, bande de confiance. Le dernier jalon
+**État : 0.7.2** — sept jalons, puis les suites de deux relectures
+indépendantes (sections « Relecture de la 0.7.0 » et « Relecture de la
+0.7.1 ») : synchronisation et compatibilité des passes d'après la
+spécification, carte perdue après une commande sans réponse, échéance par
+opération entière, part réservée au système, bande de confiance, registre
+seule fabrique des identifiants de surface et de couche. Le dernier jalon
 porte sur la cadence : le
 planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
 rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
@@ -260,16 +262,23 @@ Bornes : 64 couches, 16 zones abîmées (au-delà, fondues dans leur rectangle
 englobant), 64 surfaces, 8 verres floutés par image, 16 384 pixels de côté,
 et un **budget de mémoire de carte** (256 Mio par défaut, écran et surfaces
 compris) : ce qui ne tient pas est refusé (`CarteError::Budget`) avant
-toute allocation. Un remplacement refusé garde l'ancienne surface, sur les
-deux cartes.
+toute allocation. Un remplacement qui échoue garde l'ancienne surface, sur
+les deux cartes, **où qu'il échoue** : budget, mémoire refusée par l'hôte,
+copie des pixels. Sur la carte Vulkan l'ancienne image n'est retirée qu'une
+fois la nouvelle en place avec ses pixels ; le temps du remplacement l'hôte
+tient donc les deux (au plus une surface au-delà du budget, brièvement).
 
 **La part du système.** Des applications qui saturent leurs bornes ne
 privent pas le système des siennes : sur 64 couches, 8 ne peuvent être
 occupées que par des couches du système (`SYSTEM_LAYERS`) ; sur 64 surfaces
 de carte, 8 que par des surfaces du système (`SYSTEM_SURFACES`) ; et
-`set_system_reserve(octets)` garde aux surfaces du système une part du
-budget que les applications n'entament pas (la part non dépensée reste
-gardée, et se reconstitue quand le système rend une surface). Règle commune
+une part du budget d'octets est gardée aux surfaces du système, que les
+applications n'entament pas (la part non dépensée reste gardée, et se
+reconstitue quand le système rend une surface). Cette part existe **sans
+qu'on la demande** : un huitième de ce que l'ouverture de la carte laisse
+du budget (`opale_rendu::default_reserve`, sur les deux cartes) ;
+`set_system_reserve(octets)` la change, **avant la première surface** —
+agrandie après coup, elle ne reprend rien aux applications. Règle commune
 aux deux cartes (`opale_rendu::seat`, `opale_rendu::room`), essayée carte
 saturée : l'invite du système se téléverse et se tire encore.
 
@@ -281,12 +290,29 @@ saturée : l'invite du système se téléverse et se tire encore.
   montre qu'un aplat ou une surface du système ; une couche d'application
   jamais une surface du système (`SceneError::ForeignSurface`, à la pose
   comme au changement de contenu).
-- **Nommer la surface d'une autre.** `opale_scene::registre::Registre`
-  traduit (client, numéro du client) en `SurfaceId` : les identifiants sont
-  attribués par le service, jamais dans la moitié du système, jamais
-  réemployés ; un numéro qu'un client n'a pas ouvert ne désigne rien, quelle
-  que soit la valeur envoyée. Quota par client et borne d'ensemble ; un
-  client qui part rend tout.
+- **Nommer la surface ou la couche d'une autre, ni celles du système.**
+  `opale_scene::registre::Registre` traduit (client, numéro du client) en
+  `SurfaceId` et en `LayerId` : les identifiants ne sont jamais dans la
+  moitié du système, jamais réemployés ; un numéro qu'un client n'a pas
+  ouvert ne désigne rien, quelle que soit la valeur envoyée — il ne peut ni
+  retirer ou déplacer l'invite du système ou la fenêtre d'un autre, ni
+  occuper d'avance un identifiant. Quotas par client et bornes d'ensemble,
+  pour les surfaces et pour les couches ; un client qui part rend tout
+  (`Depart`). Les deux moitiés s'épuisent (`Exhausted`) plutôt que de
+  rendre deux fois un identifiant.
+  **Ce n'est pas une convention à respecter : le registre est la seule
+  fabrique.** `SurfaceId` et `LayerId` n'ont aucun constructeur public pour
+  la moitié des applications (seulement `::system(rang)`) ; une `Scene` ou
+  une `Carte` ne peut donc pas recevoir un identifiant d'application qui ne
+  sorte pas d'un registre, et le futur service `opaled` n'a aucun moyen d'y
+  passer tel quel le nombre d'un message. Les essais, la campagne au hasard
+  et le banc passent par un registre, faute d'autre chemin. Une couche
+  porte son client (`LayerId::owner`), et la scène refuse une couche dont
+  la marque « du système » contredit l'identifiant
+  (`SceneError::ForeignLayer`). Limite, dite : le registre dit *à qui* est
+  un objet ; c'est le service qui donne le `ClientId` d'après le point
+  d'appel, et qui n'applique à une couche que les demandes de son client —
+  la scène, elle, exécute ce que le service lui demande.
 - **Imiter l'invite de phrase secrète sans que cela se voie.** Une
   application peut dessiner ce qu'elle veut *chez elle* — aucune règle de
   composition ne l'empêche, et Opale ne juge pas des pixels. Le système
@@ -302,10 +328,17 @@ saturée : l'invite du système se téléverse et se tire encore.
 Limites, dites : la bande ne protège que qui la regarde (c'est une affaire
 d'ergonomie, demandée à Jaspe : OJ-8) ; une séquence de touches réservée au
 système serait plus forte et reste à décider ; la marque elle-même et le
-routage du clavier sont au bureau, pas à Opale ; le nombre de verres n'est
-borné que pour l'image entière (8), pas par client : une application qui en
-pose huit prive les autres du leur tant que le quota par client demandé à
-Jaspe (OJ-9) n'existe pas.
+routage du clavier sont au bureau, pas à Opale.
+
+**Verres : à chacun sa part.** Au plus 8 verres floutés par image
+(`MAX_BLURS`) et **2 par client** (`MAX_BLURS_PER_CLIENT`), de l'arrière
+vers l'avant ; les autres sont tirés sans flou. Une application qui pose
+tous les verres qu'elle peut ne prive plus les autres. Un verre qu'une
+couche devant lui recouvre en entier d'un aplat opaque ne compte pas
+(limite : caché par plusieurs couches réunies, il compte encore — leur
+union n'est pas calculée). La composition de référence recompte ces règles
+à part, sans rien demander à la scène ; la valeur 2 est une proposition
+(OJ-9).
 
 Preuve : sur 300 scènes au hasard de 60 pas chacune (`outils/opale-essai` :
 couches posées, déplacées, retirées, passées devant, opacité et contenu
@@ -514,8 +547,8 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
     `HOST`).
   Sans ces déclarations le comportement n'était pas défini, même si la
   carte du banc rendait juste.
-- **Refus de l'hôte** (un `VkResult` d'échec) : l'hôte a répondu, son état
-  est connu. La carte tient cet état (enregistrement, passe, travail
+- **Refus de l'hôte** (un `VkResult` d'échec, **sauf
+  `VK_ERROR_DEVICE_LOST`**) : l'hôte a répondu, son état est connu. La carte tient cet état (enregistrement, passe, travail
   soumis) d'après ses seules réponses ; rien ne commence avant que
   `abandon` ait remis l'hôte en ordre — elle s'y remet d'elle-même au
   prochain appel — et ce qu'une création arrêtée en route a laissé est
@@ -527,15 +560,27 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
   inconnu : la commande a pu être exécutée, le travail soumis tourne
   peut-être encore. Plus **aucune** commande ne part alors, jamais : ni
   réenregistrement d'un tampon peut-être en cours, ni destruction, ni
-  fermeture. `fault()` garde la cause première (un délai dépassé reste un
+  fermeture. **`VK_ERROR_DEVICE_LOST`**, d'où qu'il vienne (réponse d'une
+  commande, lecture de la barrière), perd la carte de la même façon : le
+  périphérique de l'hôte ne rendra plus rien. `fault()` garde la cause première (un délai dépassé reste un
   `Timeout`, distinct de `Lost`, que rendent les appels suivants). Le
   porteur détruit le contexte entier et en rouvre un.
-- **Attente de la barrière** : une seule échéance pour toute l'attente,
-  `FENCE_DEADLINE_MICROS` (2 s), à l'horloge du transport
-  (`Transport::now`) ; les pauses sont comptées aussi, pour qu'une horloge
-  figée ne rende pas l'attente sans fin. Au pire : l'échéance, plus
-  l'échange en cours (lui-même borné par le transport, 60 s dans le banc).
-  Dépassée, la carte est perdue.
+- **Échéances : l'opération entière, pas la seule barrière.** Une image
+  (de sa première passe à la barrière levée), un téléversement, une mise à
+  jour, un oubli, une relecture, une remise en ordre (`abandon`, qui a la
+  sienne), la fermeture : chacun a `OPERATION_DEADLINE_MICROS` (2 s) ;
+  l'ouverture a `OPEN_DEADLINE_MICROS` (10 s : elle compile six pipelines).
+  L'échéance est lue à l'horloge du transport (`Transport::now`) **après
+  chaque échange** ; dépassée, la carte est perdue (`Timeout`). Les pauses
+  de l'attente de la barrière sont comptées aussi, pour qu'une horloge
+  figée ne rende pas l'attente sans fin. **Le pire cas exact** : l'échéance
+  plus *un* échange en cours, que la carte ne peut pas interrompre — c'est
+  au porteur de le borner, et le trait `Transport` l'exige par écrit (une
+  valeur courte pour un compositeur). Le banc donne 5 s par commande (60 s
+  avant la 0.7.2) : au pire 7 s pour une image face à un hôte qui se tait,
+  12 s pour une image abandonnée puis remise en ordre. Un hôte qui répond
+  à chaque commande juste sous le délai du porteur ne tient donc plus la
+  carte indéfiniment : la deuxième réponse tardive la perd.
 - **Oubli d'une surface** : `forget` ne détruit jamais une image dont le
   travail enregistré ou soumis se sert encore. La surface cesse d'exister
   tout de suite pour l'appelant ; son image est rendue — et son budget avec
@@ -631,7 +676,12 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   verres floutés, tentatives de surface étrangère) : 300 scènes, 8 683 pas
   sans rien à rendre, les mêmes 41 747 700 pixels relus, 10 390 tirages
   translucides, 4 664 flous (2 358 355 pixels floutés), environ 672 000
-  commandes Venus en 70 s, écart 0. Les scènes portent des couches
+  commandes Venus en 70 s, écart 0. À la 0.7.2 la campagne change encore
+  (identifiants délivrés par un registre à six clients, deux verres
+  floutés par client, verres cachés non comptés, couches à marque
+  contrefaite) : 300 scènes, 8 704 pas sans rien à rendre, 41 747 700
+  pixels relus, 9 840 tirages translucides, 4 210 flous (2 189 677 pixels
+  floutés), environ 668 000 commandes Venus en 79 s, écart 0. Les scènes portent des couches
   translucides, des
   surfaces non prémultipliées, absentes ou trop petites, des mises à jour
   par zone, des couches du système, des écrans jusqu'à 160 pixels ;
@@ -684,14 +734,16 @@ pixel. Mesure du 2026-12-24, carte « Intel(R) Graphics (ARL) » :
 
 | Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile | Min. – max. |
 |---|---|---|---|---|---|
-| le pointeur bouge | 399 | 27 | 1,93 ms | 2,06 ms | 1,88 – 3,58 ms |
-| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 3,92 ms | 5,55 ms | 3,87 – 7,15 ms |
-| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 2,68 ms | 3,64 ms | 1,99 – 5,34 ms |
+| le pointeur bouge | 399 | 27 | 1,99 ms | 3,62 ms | 1,87 – 4,22 ms |
+| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 4,04 ms | 6,10 ms | 3,90 – 7,33 ms |
+| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 3,47 ms | 4,74 ms | 2,27 – 7,09 ms |
 
-Mesure de la 0.7.1, barrières de relecture et dépendance de passe en place
-(le nombre de commandes par image n'a pas changé : la dépendance est dans
-la passe, les barrières dans la seule relecture). **Charge de la machine
-pendant la mesure** : charge moyenne 9,9 (1 min), 9,6 (5 min), 9,0 (15 min)
+Mesure de la 0.7.2 (le nombre de commandes par image n'a pas changé depuis
+la 0.7.0 : les dépendances sont dans les passes, les barrières dans la
+seule relecture, l'échéance est une lecture d'horloge). À la 0.7.1 les
+médianes étaient 1,93, 3,92 et 2,68 ms sous une charge moindre : l'écart
+est dans le bruit de la machine, pas attribué. **Charge de la machine
+pendant la mesure** : charge moyenne 9,5 (1 min), 14,3 (5 min), 12,3 (15 min)
 sur une machine de travail occupée par d'autres tâches ; le banc lui-même
 était borné à trois cœurs. Ces durées sont donc
 pessimistes et bruitées ; ce sont des mesures, pas des seuils, et la porte
@@ -739,9 +791,10 @@ relecture.
   d'affichage (c'est l'affaire de Quartz, voir les demandes) ;
 - un seul effet, le verre dépoli à rayon fixe : ni transition, ni flou
   réglable, ni mise à l'échelle (donc pas d'échantillonneur bilinéaire) ;
-- les couches de validation de Vulkan ne sont pas installées sur la machine
-  de travail : l'ordre des passes et des barrières du flou est jugé par
-  l'hôte d'essai docile et par l'image rendue, pas par elles ;
+- les couches de validation de Vulkan ne sont pas dans la porte : elles ne
+  sont pas installées sur la machine de travail, et le banc de la 0.7.2 a
+  été joué une fois sous une copie ancienne trouvée sur place (voir
+  « Sous la couche de validation ») ;
 - un serveur malveillant : le `head` menteur est écrit par le banc ;
 - **le bout en bout n'est pas dans l'intégration continue** : `--carte`
   demande `virgl_test_server` et une carte avec son pilote Vulkan. La CI
@@ -765,9 +818,10 @@ réponse vtest, capset d'au plus 1 Kio, un descripteur et un seul par
 mémoire (les autres sont fermés), taille du fichier vérifiée avant sa
 projection, réponses Venus copiées hors de la mémoire partagée avant d'être
 décodées, comptes annoncés bornés, mémoire de carte bornée par un budget,
-attentes bornées (10 s par lecture vtest, 60 s par commande ; pour la
-barrière, une échéance à l'horloge : 2 s dans la carte, 30 s dans le
-triangle du banc, plus au pire l'échange en cours). Les lectures et écritures de mémoire partagée sont volatiles. Le
+attentes bornées (10 s par lecture vtest, 5 s par commande ; une échéance
+à l'horloge par opération entière : 2 s dans la carte, 10 s pour son
+ouverture ; 30 s pour la barrière du triangle du banc, qui n'emploie pas
+la carte ; plus au pire l'échange en cours). Les lectures et écritures de mémoire partagée sont volatiles. Le
 seul `unsafe` du dépôt est dans `outils/opale-banc/src/sys.rs`. Limite
 dite : un serveur qui rétrécirait un fichier déjà projeté tuerait l'outil
 (SIGBUS) ; sur Silex la mémoire partagée vient du noyau.
@@ -797,6 +851,63 @@ traités à la 0.5.0. Où chacun est traité :
 | m11, essai d'identité | écrans plus grands, surfaces non prémultipliées, zones partielles, couches du système |
 | m12, vecteurs non régénérables | harnais et script dans le dépôt |
 | m13, `Mapping::read` | lectures et écritures volatiles |
+
+## Sous la couche de validation
+
+`vulkaninfo` ne connaît aucune couche `VK_LAYER_KHRONOS_validation` sur la
+machine de travail, et en installer une demande des droits que ce travail
+n'a pas. Une copie se trouvait pourtant sur place, dans les fichiers d'un
+client de jeux : la couche 1.3.284 (plus ancienne que le Vulkan 1.4 de la
+carte ; la copie 1.3.224 d'un autre paquet ne se charge pas, il lui manque
+un symbole de SPIRV-Tools). Sans rien installer, un manifeste qui la
+désigne et un lanceur du serveur qui pose `VK_LAYER_PATH`,
+`VK_INSTANCE_LAYERS` et un journal par processus l'ont chargée **dans le
+serveur de rendu**, là où les commandes Venus deviennent des appels Vulkan.
+
+`opale-banc tout` de la 0.7.2 sous la couche : RÉUSSI, écart 0, et trois
+sortes d'erreurs seulement, toutes à la liaison de mémoire :
+`VUID-VkExportMemoryAllocateInfo-handleTypes-00656`,
+`VUID-vkBindImageMemory-memory-02728`, `VUID-vkBindBufferMemory-memory-02726`.
+Elles viennent du serveur, pas des commandes d'Opale : virglrenderer ajoute
+lui-même `VkExportMemoryAllocateInfo` (dma-buf) à toute allocation d'un
+type de mémoire visible de l'hôte (`vkr_device_memory.c`), pour pouvoir en
+faire un blob, alors que l'image n'a pas été créée pour l'export ; sur
+cette carte tous les types de mémoire sont visibles de l'hôte, Opale ne
+peut pas l'éviter. Aucune erreur de passe, de disposition d'image, de
+barrière, de descripteurs ni de pipeline.
+
+**Témoin** : la 0.7.1 jouée de la même façon (20 scènes) donne en plus
+`VUID-VkRenderPassBeginInfo-renderPass-00904` — la passe incompatible avec
+son tampon d'image, constat N1 de la relecture. La couche voit donc bien
+les commandes d'Opale, et la 0.7.2 n'a plus cette erreur.
+
+Limites : une seule exécution, hors porte et hors CI ; une couche de 2024
+qui ne connaît pas Vulkan 1.4 ; la couche répète peu un même message, les
+comptes ne disent donc pas combien d'appels sont en cause, seulement
+lesquelles des règles ; la validation de synchronisation
+(`VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION`) n'était pas
+activée : l'ordre lecture par nuanceur → écriture de cible reste jugé par
+la seule image rendue.
+
+## Relecture de la 0.7.1
+
+Une seconde relecture indépendante (`e3e60e7`) a rendu quatre constats
+moyens et sept mineurs, aucun grave ; la 0.7.2 les traite tous.
+
+| Constat | Suite |
+|---|---|
+| N1, régression de M1 : passe d'effacement incompatible avec les tampons d'image | la dépendance `EXTERNAL → 0` est déclarée sur **les deux** passes (« Render Pass Compatibility » : les dépendances ne sont pas exceptées) ; l'hôte docile juge la compatibilité à `vkCmdBeginRenderPass` et à `vkCmdBindPipeline` ; confirmé par la couche de validation (erreur 00904 en 0.7.1, absente en 0.7.2) |
+| N2, dégât dans une zone déjà abîmée perdu entre `frame` et `done` | tout dégât non vide compte, avant le test d'inclusion ; les deux cas du relecteur en essai (zone incluse ; bande de confiance et invite) |
+| N3, `VK_ERROR_DEVICE_LOST` traité en refus | perd la carte, `lost()` vrai, plus aucune commande |
+| N4, couches sans propriétaire, registre hors du chemin réel | `LayerId` et `SurfaceId` sans constructeur public hors système : le registre est la seule fabrique ; couches traduites, bornées, rendues au départ ; `ForeignLayer` |
+| M3 (reste), 2 s pour la barrière seule | échéance par opération entière, lue après chaque échange ; ouverture et fermeture comprises ; contrat de délai écrit au trait `Transport` ; pire cas dit |
+| 1, réserve d'octets nulle par défaut | un huitième de ce que l'ouverture laisse, d'office, sur les deux cartes |
+| 2, aucun délai demandé au porteur | écrit au trait ; banc à 5 s par commande |
+| 3, remplacement qui échoue après la sonde | l'ancienne surface n'est retirée qu'une fois la nouvelle en place ; essai à chaque rang de refus |
+| 4, flous : premier servi, verres cachés comptés | 2 par client, 8 en tout ; un verre sous un aplat opaque ne compte pas |
+| 5, `Registre::system` sature | `Exhausted` ; surfaces et couches |
+| 6, commentaires décollés | recollés (échéance, `texture`/`room`, hôte docile) |
+| 7, l'hôte docile ne juge pas la compatibilité | il la juge ; l'ordre lecture → écriture reste hors de son jugement, c'est écrit |
 
 ## Relecture de la 0.7.0
 

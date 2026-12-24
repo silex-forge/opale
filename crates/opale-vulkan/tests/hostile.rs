@@ -123,7 +123,7 @@ fn life(host: &mut Docile) -> Result<(), String> {
     let mut carte =
         CarteVulkan::new(host, 32, 32, 64 * 1024, 16 << 20).map_err(|e| format!("{e:?}"))?;
     carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .upload(sid(1), 8, 8, &[0xFF00_FF00; 64])
         .map_err(text)?;
     for round in 0..2 {
         carte
@@ -137,7 +137,7 @@ fn life(host: &mut Docile) -> Result<(), String> {
             .map_err(text)?;
         let couche = Tirage::Couche {
             dst: Rect::new(6, 6, 8, 8),
-            surface: SurfaceId(1),
+            surface: sid(1),
             x: 0,
             y: 0,
             opacity: 200,
@@ -153,15 +153,15 @@ fn life(host: &mut Docile) -> Result<(), String> {
         carte.present().map_err(text)?;
         if round == 0 {
             carte
-                .update(SurfaceId(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
+                .update(sid(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
                 .map_err(text)?;
             carte
-                .upload(SurfaceId(1), 16, 16, &[0xFF00_FF00; 256])
+                .upload(sid(1), 16, 16, &[0xFF00_FF00; 256])
                 .map_err(text)?;
         }
     }
     carte.pixels().map_err(|e| format!("{e:?}"))?;
-    carte.forget(SurfaceId(1));
+    carte.forget(sid(1));
     carte.close().map_err(|e| format!("{e:?}"))?;
     Ok(())
 }
@@ -350,4 +350,44 @@ fn the_pure_parts_place_quads_and_texels_exactly() {
             (i + 1) as f32
         );
     }
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> opale_scene::LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> opale_scene::LayerId {
+    lid_of(0, n)
 }

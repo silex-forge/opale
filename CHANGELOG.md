@@ -1,5 +1,53 @@
 # Journal des versions d'Opale
 
+## 0.7.2 — 2026-12-24 · « La seule fabrique »
+
+Suite de la seconde relecture indépendante (`e3e60e7` : 4 constats moyens,
+7 mineurs, aucun grave) : tout est traité. Ruptures d'interface :
+`SurfaceId` et `LayerId` n'ont plus de champ ni de constructeur public pour
+les applications (`raw()`, `::system(rang)`, registre) ; `Registre::new`
+prend des `Bornes`, `leave` rend un `Depart`, `system` rend un `Result` ;
+`SceneError::ForeignLayer` ; `FENCE_DEADLINE_MICROS` devient
+`OPERATION_DEADLINE_MICROS`, avec `OPEN_DEADLINE_MICROS`.
+
+- **N1, compatibilité des passes** (régression du correctif de M1) : la
+  dépendance `EXTERNAL → 0` est déclarée sur la passe d'effacement comme
+  sur la passe `LOAD` ; elles redeviennent compatibles entre elles, donc
+  avec les tampons d'image et les pipelines créés pour l'une ou l'autre.
+  L'hôte docile juge la compatibilité au début de passe et à la liaison
+  d'un pipeline.
+- **N2, dégât perdu** : un dégât contenu dans une zone déjà abîmée, marqué
+  entre `frame` et `done`, n'est plus effacé par `done` ; la bande de
+  confiance et l'invite posées à ce moment sont dessinées.
+- **N3, périphérique perdu** : `VK_ERROR_DEVICE_LOST` perd la carte
+  (`lost()`), d'une réponse comme de la lecture de la barrière.
+- **N4, à qui sont les couches** : le registre traduit, borne et rend aussi
+  les couches (`open_layer`, `layer`, `close_layer`, `system_layer`) ; un
+  identifiant de couche porte son client. Le registre devient la **seule
+  fabrique** des identifiants d'application : une scène ne se construit
+  qu'à travers lui. `Scene` refuse une couche dont la marque contredit
+  l'identifiant.
+- **M3, échéances** : une échéance par opération entière (image,
+  téléversement, mise à jour, oubli, relecture, remise en ordre, fermeture :
+  2 s ; ouverture : 10 s), lue après chaque échange ; le trait `Transport`
+  demande au porteur de borner chaque échange ; le banc passe de 60 s à 5 s
+  par commande.
+- **Mineurs** : réserve d'octets du système non nulle d'office (un huitième
+  de ce que l'ouverture laisse, les deux cartes) ; l'ancienne surface
+  gardée si son remplacement échoue où que ce soit ; 2 verres floutés par
+  client, et un verre sous un aplat opaque ne compte plus ;
+  `Registre::system` s'épuise au lieu de rendre deux fois le rang 0 ;
+  commentaires recollés ; limite du jugement de l'hôte docile écrite.
+- **Couche de validation Vulkan** : `opale-banc tout` joué une fois sous
+  `VK_LAYER_KHRONOS_validation` (copie 1.3.284 trouvée sur la machine, sans
+  rien installer) : réussi, trois sortes d'erreurs de liaison de mémoire,
+  toutes dues à l'export que le serveur ajoute lui-même ; la 0.7.1 en
+  témoin montre en plus l'erreur de N1. Détail et limites au README.
+- Essais vus rouges avant chaque correctif, sauf la garde `ForeignLayer`,
+  la fermeture et l'oubli bornés (écrits avec le code, validés par
+  mutation) ; mutants des nouvelles gardes tous tués, un équivalent dit
+  (l'ouverture d'échéance dans `finish`, toujours précédée d'une autre).
+
 ## 0.7.1 — 2026-12-24 · « Ce que la relecture a trouvé »
 
 Suite de la relecture indépendante de `c2db00d..252b343` (8 constats

@@ -26,7 +26,7 @@ const REPLY_SIZE: usize = 16 * 1024;
 const COMMAND_MAX: usize = 32 * 1024;
 /// Délai d'exécution d'une commande par l'hôte (une création de pipeline
 /// compile des nuanceurs).
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ce qui porte la session : vtest et les deux mémoires.
 pub struct Port {

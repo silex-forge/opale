@@ -21,7 +21,7 @@ const RED: u32 = 0xFFFF_0000;
 fn scene_with_a_system_layer(rect: Rect) -> Scene {
     let mut scene = Scene::new(16, 16, 0xFF00_0000);
     let app = Layer {
-        id: LayerId(1),
+        id: lid(1),
         rect: Rect::new(0, 0, 16, 16),
         content: Content::Fill(RED),
         opacity: 255,
@@ -29,7 +29,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
         material: Material::None,
     };
     let system = Layer {
-        id: LayerId(2),
+        id: LayerId::system(2),
         rect,
         content: Content::Surface(SurfaceId::system(7)),
         opacity: 255,
@@ -172,12 +172,10 @@ impl Carte for Fragile {
 /// Une scène de trois couches, puis un changement qui abîme deux zones.
 fn busy_scene(carte: &mut impl Carte) -> Scene {
     let mut scene = Scene::new(24, 24, 0xFF20_2020);
-    carte
-        .upload(SurfaceId(1), 10, 10, &[0x8040_2010; 100])
-        .unwrap();
+    carte.upload(sid(1), 10, 10, &[0x8040_2010; 100]).unwrap();
     let layers = [
         Layer {
-            id: LayerId(1),
+            id: lid(1),
             rect: Rect::new(1, 1, 12, 12),
             content: Content::Fill(0xC080_4020),
             opacity: 200,
@@ -185,15 +183,15 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             material: Material::None,
         },
         Layer {
-            id: LayerId(2),
+            id: lid(2),
             rect: Rect::new(6, 6, 10, 10),
-            content: Content::Surface(SurfaceId(1)),
+            content: Content::Surface(sid(1)),
             opacity: 255,
             system: false,
             material: Material::None,
         },
         Layer {
-            id: LayerId(3),
+            id: lid(3),
             rect: Rect::new(14, 2, 8, 20),
             content: Content::Fill(0xFF00_8000),
             opacity: 90,
@@ -208,10 +206,8 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
 }
 
 fn change(scene: &mut Scene) {
-    scene
-        .set_rect(LayerId(2), Rect::new(9, 12, 10, 10))
-        .unwrap();
-    scene.set_opacity(LayerId(3), 180).unwrap();
+    scene.set_rect(lid(2), Rect::new(9, 12, 10, 10)).unwrap();
+    scene.set_opacity(lid(3), 180).unwrap();
 }
 
 #[test]
@@ -283,30 +279,32 @@ fn a_failing_card_loses_nothing() {
 fn card_memory_is_counted_and_bounded() {
     // Écran de 16 × 16 (1 024 octets), budget de 4 096 octets.
     let mut carte = FausseCarte::with_budget(16, 16, 4096).unwrap();
+    // Sans part du système ici : c'est le budget seul qui est jugé.
+    carte.set_system_reserve(0);
     assert_eq!(carte.used(), 1024);
-    carte.upload(SurfaceId(1), 16, 16, &[0; 256]).unwrap();
-    carte.upload(SurfaceId(2), 16, 16, &[0; 256]).unwrap();
+    carte.upload(sid(1), 16, 16, &[0; 256]).unwrap();
+    carte.upload(sid(2), 16, 16, &[0; 256]).unwrap();
     assert_eq!(carte.used(), 3072);
     // Il reste 1 024 octets : une surface de 2 048 est refusée, et rien ne
     // change.
     assert_eq!(
-        carte.upload(SurfaceId(3), 32, 16, &[0; 512]),
+        carte.upload(sid(3), 32, 16, &[0; 512]),
         Err(CarteError::Budget)
     );
-    assert_eq!((carte.used(), carte.surface(SurfaceId(3))), (3072, None));
+    assert_eq!((carte.used(), carte.surface(sid(3))), (3072, None));
     // Remplacer une surface rend d'abord ce qu'elle tenait.
-    carte.upload(SurfaceId(2), 32, 16, &[0; 512]).unwrap();
+    carte.upload(sid(2), 32, 16, &[0; 512]).unwrap();
     assert_eq!(carte.used(), 4096);
     assert_eq!(
-        carte.upload(SurfaceId(1), 16, 17, &[0; 272]),
+        carte.upload(sid(1), 16, 17, &[0; 272]),
         Err(CarteError::Budget)
     );
     assert_eq!(
-        carte.surface(SurfaceId(1)),
+        carte.surface(sid(1)),
         Some((16, 16)),
         "un remplacement refusé garde l'ancienne surface"
     );
-    carte.forget(SurfaceId(2));
+    carte.forget(sid(2));
     assert_eq!(carte.used(), 2048);
     // Un écran qui ne tient pas dans le budget n'ouvre pas de carte.
     assert_eq!(
@@ -326,7 +324,7 @@ fn card_memory_is_counted_and_bounded() {
 fn a_part_of_a_surface_can_be_replaced() {
     let mut carte = FausseCarte::new(8, 8).unwrap();
     let mut pixels: Vec<u32> = (0..64).map(|i| 0xFF00_0000 | i).collect();
-    carte.upload(SurfaceId(1), 8, 8, &pixels).unwrap();
+    carte.upload(sid(1), 8, 8, &pixels).unwrap();
     // Une zone de 3 × 2 en (2, 5).
     let part = [
         0xFFAA_0001,
@@ -336,15 +334,13 @@ fn a_part_of_a_surface_can_be_replaced() {
         0xFFAA_0005,
         0xFFAA_0006,
     ];
-    carte
-        .update(SurfaceId(1), Rect::new(2, 5, 3, 2), &part)
-        .unwrap();
+    carte.update(sid(1), Rect::new(2, 5, 3, 2), &part).unwrap();
     for (i, value) in part.iter().enumerate() {
         pixels[(5 + i / 3) * 8 + 2 + i % 3] = *value;
     }
     let draw = Tirage::Couche {
         dst: Rect::new(0, 0, 8, 8),
-        surface: SurfaceId(1),
+        surface: sid(1),
         x: 0,
         y: 0,
         opacity: 255,
@@ -356,23 +352,23 @@ fn a_part_of_a_surface_can_be_replaced() {
     assert_eq!(carte.pixels(), pixels.as_slice());
     // Hors de la surface, vide, mal compté, surface inconnue : refusé.
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(6, 0, 3, 1), &[0; 3]),
+        carte.update(sid(1), Rect::new(6, 0, 3, 1), &[0; 3]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(-1, 0, 2, 1), &[0; 2]),
+        carte.update(sid(1), Rect::new(-1, 0, 2, 1), &[0; 2]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(0, 0, 0, 1), &[]),
+        carte.update(sid(1), Rect::new(0, 0, 0, 1), &[]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(0, 0, 2, 2), &[0; 3]),
+        carte.update(sid(1), Rect::new(0, 0, 2, 2), &[0; 3]),
         Err(CarteError::Size)
     );
     assert_eq!(
-        carte.update(SurfaceId(9), Rect::new(0, 0, 1, 1), &[0]),
+        carte.update(sid(9), Rect::new(0, 0, 1, 1), &[0]),
         Err(CarteError::UnknownSurface)
     );
 }
@@ -386,10 +382,10 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
     carte.set_system_reserve(2048);
     // Les applications remplissent tout ce qu'elles peuvent : 5 120 octets.
     for id in 1..=5 {
-        carte.upload(SurfaceId(id), 16, 16, &[0; 256]).unwrap();
+        carte.upload(sid(id), 16, 16, &[0; 256]).unwrap();
     }
     assert_eq!(
-        carte.upload(SurfaceId(6), 1, 1, &[0]),
+        carte.upload(sid(6), 1, 1, &[0]),
         Err(CarteError::Budget),
         "la part du système n'est pas aux applications"
     );
@@ -410,18 +406,18 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
     // réserve, elle, se reconstitue quand le système rend la sienne.
     carte.forget(SurfaceId::system(1));
     assert_eq!(
-        carte.upload(SurfaceId(6), 16, 16, &[0; 256]),
+        carte.upload(sid(6), 16, 16, &[0; 256]),
         Err(CarteError::Budget)
     );
-    carte.forget(SurfaceId(5));
-    carte.upload(SurfaceId(6), 16, 16, &[0; 256]).unwrap();
+    carte.forget(sid(5));
+    carte.upload(sid(6), 16, 16, &[0; 256]).unwrap();
     // Remplacer une surface d'application par plus grand n'entame pas la
     // réserve non plus.
     assert_eq!(
-        carte.upload(SurfaceId(6), 16, 17, &[0; 272]),
+        carte.upload(sid(6), 16, 17, &[0; 272]),
         Err(CarteError::Budget)
     );
-    assert_eq!(carte.surface(SurfaceId(6)), Some((16, 16)));
+    assert_eq!(carte.surface(sid(6)), Some((16, 16)));
 
     // Le système redessine son image : ce qu'il tient de sa réserve ne
     // grossit pas, et ce qu'il n'en a pas dépensé reste gardé.
@@ -431,10 +427,7 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
     carte
         .upload(SurfaceId::system(0), 16, 16, &[2; 256])
         .unwrap();
-    assert_eq!(
-        carte.upload(SurfaceId(7), 1, 1, &[0]),
-        Err(CarteError::Budget)
-    );
+    assert_eq!(carte.upload(sid(7), 1, 1, &[0]), Err(CarteError::Budget));
     carte
         .upload(SurfaceId::system(1), 16, 16, &[0; 256])
         .unwrap();
@@ -443,10 +436,10 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
     let mut carte = FausseCarte::new(4, 4).unwrap();
     let apps = u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap();
     for id in 0..apps {
-        carte.upload(SurfaceId(id), 1, 1, &[0]).unwrap();
+        carte.upload(sid(id), 1, 1, &[0]).unwrap();
     }
     assert_eq!(
-        carte.upload(SurfaceId(apps), 1, 1, &[0]),
+        carte.upload(sid(apps), 1, 1, &[0]),
         Err(CarteError::TooManySurfaces)
     );
     for rank in 0..u32::try_from(SYSTEM_SURFACES).unwrap() {
@@ -457,6 +450,67 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
         Err(CarteError::TooManySurfaces)
     );
     // Remplacer reste permis, carte pleine.
-    carte.upload(SurfaceId(3), 2, 2, &[0; 4]).unwrap();
+    carte.upload(sid(3), 2, 2, &[0; 4]).unwrap();
     carte.upload(SurfaceId::system(3), 2, 2, &[0; 4]).unwrap();
+}
+
+#[test]
+fn the_share_of_the_system_exists_without_being_asked_for() {
+    // Personne n'appelle `set_system_reserve` : un huitième de ce que
+    // l'écran laisse du budget est gardé au système dès l'ouverture.
+    let mut carte = FausseCarte::with_budget(16, 16, 1024 + 8 * 1024).unwrap();
+    assert_eq!(carte.system_reserve(), 1024);
+    for id in 1..=7 {
+        carte.upload(sid(id), 16, 16, &[0; 256]).unwrap();
+    }
+    assert_eq!(carte.upload(sid(8), 1, 1, &[0]), Err(CarteError::Budget));
+    carte
+        .upload(SurfaceId::system(0), 16, 16, &[0; 256])
+        .unwrap();
+    // Le budget par défaut aussi a sa part.
+    let carte = FausseCarte::new(16, 16).unwrap();
+    assert_eq!(
+        carte.system_reserve(),
+        (opale_rendu::DEFAULT_BUDGET - 1024) / 8
+    );
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(0, n)
 }

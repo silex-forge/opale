@@ -9,6 +9,7 @@
 use crate::venus::Session;
 use crate::vtest::Result;
 use opale_rendu::{Carte, FausseCarte, render};
+use opale_scene::registre::{Bornes, ClientId, Registre};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 use opale_vulkan::CarteVulkan;
 use std::time::Instant;
@@ -24,9 +25,43 @@ const STAGING: usize = 4 << 20;
 /// Budget de mémoire de carte.
 const BUDGET: u64 = 64 << 20;
 
-const DESK: LayerId = LayerId(1);
-const WINDOW: LayerId = LayerId(2);
-const POINTER: LayerId = LayerId(5);
+/// Numéros, chez le client du banc, des couches que les régimes changent.
+const DESK: u32 = 1;
+const WINDOW: u32 = 2;
+const POINTER: u32 = 5;
+
+/// Le registre du banc, rejoué à l'identique : les identifiants
+/// d'application n'ont pas d'autre fabrique, et le même numéro donne
+/// toujours le même identifiant.
+fn registre() -> Registre {
+    Registre::new(Bornes {
+        surfaces: 64,
+        surfaces_per_client: 64,
+        layers: 64,
+        layers_per_client: 64,
+    })
+}
+
+/// La surface de ce numéro du client du banc.
+fn sid(n: u32) -> SurfaceId {
+    let mut registre = registre();
+    let mut last = SurfaceId::system(0);
+    for local in 0..=n {
+        // 64 numéros au plus : le registre du banc ne refuse pas.
+        last = registre.open(ClientId(0), local).unwrap_or(last);
+    }
+    last
+}
+
+/// La couche de ce numéro du client du banc.
+fn lid(n: u32) -> LayerId {
+    let mut registre = registre();
+    let mut last = LayerId::system(0);
+    for local in 0..=n {
+        last = registre.open_layer(ClientId(0), local).unwrap_or(last);
+    }
+    last
+}
 /// Côté du carré qu'une fenêtre redessine.
 const PATCH: u32 = 64;
 
@@ -88,11 +123,11 @@ fn desk(carte: &mut impl Carte) -> Result<Scene> {
     let surfaces = [(1, WIDTH, HEIGHT), (2, 640, 480), (3, 480, 360)];
     for (id, w, h) in surfaces {
         carte
-            .upload(SurfaceId(id), w, h, &pattern(w, h, id * 41))
+            .upload(sid(id), w, h, &pattern(w, h, id * 41))
             .map_err(|e| format!("téléversement de la surface {id} : {e:?}"))?;
     }
     let layer = |id, rect, content, opacity, material| Layer {
-        id: LayerId(id),
+        id: lid(id),
         rect,
         content,
         opacity,
@@ -104,14 +139,14 @@ fn desk(carte: &mut impl Carte) -> Result<Scene> {
         layer(
             1,
             Rect::new(0, 0, WIDTH, HEIGHT),
-            Content::Surface(SurfaceId(1)),
+            Content::Surface(sid(1)),
             255,
             none,
         ),
         layer(
             2,
             Rect::new(80, 60, 640, 480),
-            Content::Surface(SurfaceId(2)),
+            Content::Surface(sid(2)),
             255,
             none,
         ),
@@ -119,7 +154,7 @@ fn desk(carte: &mut impl Carte) -> Result<Scene> {
         layer(
             3,
             Rect::new(600, 300, 480, 360),
-            Content::Surface(SurfaceId(3)),
+            Content::Surface(sid(3)),
             230,
             none,
         ),
@@ -156,19 +191,22 @@ fn step(scene: &mut Scene, carte: &mut impl Carte, regime: Regime, rank: u32) ->
             let rank = rank + 1;
             let (x, y) = (100 + (rank * 5) % 1000, 100 + (rank * 3) % 600);
             scene
-                .set_rect(POINTER, Rect::new(x.cast_signed(), y.cast_signed(), 16, 16))
+                .set_rect(
+                    lid(POINTER),
+                    Rect::new(x.cast_signed(), y.cast_signed(), 16, 16),
+                )
                 .map_err(refused)
         }
         Regime::Fenetre => {
             let (x, y) = ((rank * 37) % (640 - PATCH), (rank * 23) % (480 - PATCH));
             let zone = Rect::new(x.cast_signed(), y.cast_signed(), PATCH, PATCH);
             carte
-                .update(SurfaceId(2), zone, &pattern(PATCH, PATCH, rank))
+                .update(sid(2), zone, &pattern(PATCH, PATCH, rank))
                 .map_err(|e| format!("mise à jour : {e:?}"))?;
-            scene.damage(WINDOW, zone).map_err(refused)
+            scene.damage(lid(WINDOW), zone).map_err(refused)
         }
         Regime::Tout => scene
-            .damage(DESK, Rect::new(0, 0, WIDTH, HEIGHT))
+            .damage(lid(DESK), Rect::new(0, 0, WIDTH, HEIGHT))
             .map_err(refused),
     }
 }

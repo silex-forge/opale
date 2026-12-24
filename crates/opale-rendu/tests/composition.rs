@@ -61,7 +61,7 @@ fn at_rest_nothing_is_rendered() {
     let mut scene = Scene::new(16, 16, 0xFF20_2020);
     let mut carte = FausseCarte::new(16, 16).unwrap();
     let layer = Layer {
-        id: LayerId(1),
+        id: lid(1),
         rect: Rect::new(2, 2, 4, 4),
         content: Content::Fill(0x8000_0040),
         opacity: 200,
@@ -84,4 +84,44 @@ fn at_rest_nothing_is_rendered() {
         render(&mut carte, &scene.frame()).unwrap();
     }
     assert_eq!(carte.counters(), after_first);
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> opale_scene::SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(0, n)
 }

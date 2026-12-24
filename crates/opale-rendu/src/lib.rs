@@ -60,6 +60,15 @@ pub fn room(id: SurfaceId, budget: u64, used: u64, system_used: u64, reserve: u6
     budget.saturating_sub(used).saturating_sub(kept)
 }
 
+/// La part du budget gardée d'office aux surfaces du système : un
+/// huitième de ce que l'ouverture de la carte (`opened` octets : écran,
+/// images de travail) laisse du budget — la même proportion que pour les
+/// couches et les surfaces. (Règle commune aux cartes.)
+#[must_use]
+pub fn default_reserve(budget: u64, opened: u64) -> u64 {
+    budget.saturating_sub(opened) / 8
+}
+
 /// Côté maximal d'une surface ou de l'écran, en pixels (celui de la
 /// conception ; une carte applique en plus sa propre limite).
 pub const MAX_SIDE: u32 = 16_384;
@@ -432,13 +441,22 @@ impl FausseCarte {
             counters: Counters::default(),
             budget,
             used: bytes(count),
-            reserve: 0,
+            reserve: default_reserve(budget, bytes(count)),
             system_used: 0,
         })
     }
 
-    /// Garde aux surfaces du système ([`SurfaceId::is_system`]) une part
-    /// du budget que les surfaces d'applications ne peuvent pas entamer.
+    /// La part du budget gardée aux surfaces du système, en octets.
+    #[must_use]
+    pub fn system_reserve(&self) -> u64 {
+        self.reserve
+    }
+
+    /// Change la part du budget gardée aux surfaces du système
+    /// ([`SurfaceId::is_system`]), que les surfaces d'applications ne
+    /// peuvent pas entamer ; par défaut [`default_reserve`]. À faire avant
+    /// la première surface : une réserve agrandie après coup ne reprend
+    /// rien aux applications, elle les empêche seulement d'aller plus loin.
     pub fn set_system_reserve(&mut self, bytes: u64) {
         self.reserve = bytes;
     }
@@ -557,12 +575,12 @@ impl Carte for FausseCarte {
         if area(width, height)? != pixels.len() {
             return Err(CarteError::Size);
         }
-        let old = self.textures.get(&id.0).map(|t| bytes(t.pixels.len()));
+        let old = self.textures.get(&id.raw()).map(|t| bytes(t.pixels.len()));
         if old.is_none() {
             let apps = self
                 .textures
                 .keys()
-                .filter(|k| !SurfaceId(**k).is_system())
+                .filter(|k| **k < SurfaceId::SYSTEM)
                 .count();
             seat(id, apps, self.textures.len())?;
         }
@@ -584,7 +602,7 @@ impl Carte for FausseCarte {
             self.system_used = self.system_used.saturating_sub(freed).saturating_add(new);
         }
         self.textures.insert(
-            id.0,
+            id.raw(),
             Texture {
                 width,
                 height,
@@ -597,7 +615,7 @@ impl Carte for FausseCarte {
     fn update(&mut self, id: SurfaceId, rect: Rect, pixels: &[u32]) -> Result<(), CarteError> {
         let texture = self
             .textures
-            .get_mut(&id.0)
+            .get_mut(&id.raw())
             .ok_or(CarteError::UnknownSurface)?;
         if rect.is_empty() || !Rect::new(0, 0, texture.width, texture.height).contains(&rect) {
             return Err(CarteError::Bounds);
@@ -624,7 +642,7 @@ impl Carte for FausseCarte {
     }
 
     fn forget(&mut self, id: SurfaceId) {
-        if let Some(texture) = self.textures.remove(&id.0) {
+        if let Some(texture) = self.textures.remove(&id.raw()) {
             let freed = bytes(texture.pixels.len());
             self.used = self.used.saturating_sub(freed);
             if id.is_system() {
@@ -634,7 +652,7 @@ impl Carte for FausseCarte {
     }
 
     fn surface(&self, id: SurfaceId) -> Option<(u32, u32)> {
-        self.textures.get(&id.0).map(|t| (t.width, t.height))
+        self.textures.get(&id.raw()).map(|t| (t.width, t.height))
     }
 
     fn begin(&mut self, clip: Rect, clear: u32) -> Result<(), CarteError> {
@@ -672,7 +690,7 @@ impl Carte for FausseCarte {
                 // et elle ne s'empruntent pas en même temps.
                 let texture = self
                     .textures
-                    .remove(&surface.0)
+                    .remove(&surface.raw())
                     .ok_or(CarteError::UnknownSurface)?;
                 let texel = |col: u32, row: u32| {
                     let (sx, sy) = (x.checked_add(col)?, y.checked_add(row)?);
@@ -684,7 +702,7 @@ impl Carte for FausseCarte {
                 };
                 let ink = if opaque { Ink::Opaque } else { Ink::Blend };
                 let done = self.fill(origin, (dst.w, dst.h), ink, texel);
-                self.textures.insert(surface.0, texture);
+                self.textures.insert(surface.raw(), texture);
                 done
             }
             Tirage::Flou { dst } => {
@@ -717,6 +735,20 @@ mod tests {
     use super::*;
     use alloc::vec;
     use opale_scene::{Draw, Pass};
+
+    fn sid(n: u32) -> SurfaceId {
+        let mut registre = opale_scene::registre::Registre::new(opale_scene::registre::Bornes {
+            surfaces: usize::MAX,
+            surfaces_per_client: usize::MAX,
+            layers: usize::MAX,
+            layers_per_client: usize::MAX,
+        });
+        let client = opale_scene::registre::ClientId(0);
+        (0..=n)
+            .map(|i| registre.open(client, i).unwrap())
+            .last()
+            .unwrap()
+    }
 
     #[test]
     fn over_is_exact_at_the_ends_and_rounds_in_between() {
@@ -765,22 +797,19 @@ mod tests {
         assert_eq!(carte.draw(&aplat), Err(CarteError::Bounds));
         let couche = |x| Tirage::Couche {
             dst: Rect::new(1, 1, 2, 1),
-            surface: SurfaceId(1),
+            surface: sid(1),
             x,
             y: 0,
             opacity: 255,
             opaque: false,
         };
         assert_eq!(carte.draw(&couche(0)), Err(CarteError::UnknownSurface));
-        assert_eq!(
-            carte.upload(SurfaceId(1), 2, 1, &[0; 3]),
-            Err(CarteError::Size)
-        );
-        carte.upload(SurfaceId(1), 2, 1, &[0xFF00_00FF; 2]).unwrap();
+        assert_eq!(carte.upload(sid(1), 2, 1, &[0; 3]), Err(CarteError::Size));
+        carte.upload(sid(1), 2, 1, &[0xFF00_00FF; 2]).unwrap();
         // Un pixel de trop à droite de la surface.
         assert_eq!(carte.draw(&couche(1)), Err(CarteError::Bounds));
         assert_eq!(
-            carte.surface(SurfaceId(1)),
+            carte.surface(sid(1)),
             Some((2, 1)),
             "la surface survit au refus"
         );
@@ -794,22 +823,22 @@ mod tests {
             carte.pixels(),
             [0, 0, 0, 0, 0, b, b, 0, 0, o, o, 0, 0, 0, 0, 0]
         );
-        carte.forget(SurfaceId(1));
-        assert_eq!(carte.surface(SurfaceId(1)), None);
+        carte.forget(sid(1));
+        assert_eq!(carte.surface(sid(1)), None);
     }
 
     #[test]
     fn the_card_keeps_a_bounded_number_of_surfaces() {
         let mut carte = FausseCarte::new(1, 1).unwrap();
         for i in 0..u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap() {
-            carte.upload(SurfaceId(i), 1, 1, &[0]).unwrap();
+            carte.upload(sid(i), 1, 1, &[0]).unwrap();
         }
         assert_eq!(
-            carte.upload(SurfaceId(1000), 1, 1, &[0]),
+            carte.upload(sid(1000), 1, 1, &[0]),
             Err(CarteError::TooManySurfaces)
         );
         // Remplacer une surface connue reste permis.
-        carte.upload(SurfaceId(3), 1, 1, &[1]).unwrap();
+        carte.upload(sid(3), 1, 1, &[1]).unwrap();
     }
 
     fn pass(clip: Rect, draws: Vec<Draw>) -> Frame {
@@ -872,12 +901,12 @@ mod tests {
     fn a_surface_covers_only_what_it_has() {
         let mut carte = FausseCarte::new(4, 2).unwrap();
         carte
-            .upload(SurfaceId(1), 2, 1, &[0xFF00_00AA, 0xFF00_00BB])
+            .upload(sid(1), 2, 1, &[0xFF00_00AA, 0xFF00_00BB])
             .unwrap();
         let surface = |id, x, y| Draw {
             dst: Rect::new(0, 0, 4, 2),
             source: Source::Surface {
-                id: SurfaceId(id),
+                id: sid(id),
                 x,
                 y,
                 opacity: 255,

@@ -18,7 +18,7 @@ use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SceneError, So
 
 fn layer(id: u32, rect: Rect, material: Material) -> Layer {
     Layer {
-        id: LayerId(id),
+        id: lid(id),
         rect,
         content: Content::Fill(0x4020_2020),
         opacity: 255,
@@ -64,7 +64,7 @@ fn a_damaged_pixel_under_the_glass_gives_the_whole_glass_in_one_pass() {
         layer(2, GLASS, Material::Blur),
     ]);
     // Un pixel de la couche du dessous change, sous le verre.
-    scene.damage(LayerId(1), Rect::new(20, 20, 1, 1)).unwrap();
+    scene.damage(lid(1), Rect::new(20, 20, 1, 1)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, GLASS);
@@ -85,7 +85,7 @@ fn a_zone_that_only_overlaps_the_glass_is_widened_to_hold_it() {
         layer(2, GLASS, Material::Blur),
     ]);
     // À cheval sur le bord gauche du verre.
-    scene.damage(LayerId(1), Rect::new(10, 20, 10, 4)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 20, 10, 4)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, Rect::new(10, 16, 30, 24));
@@ -97,9 +97,9 @@ fn a_zone_away_from_the_glass_is_left_alone() {
         layer(1, Rect::new(0, 0, 64, 64), Material::None),
         layer(2, GLASS, Material::Blur),
     ]);
-    scene.damage(LayerId(1), Rect::new(0, 0, 8, 8)).unwrap();
+    scene.damage(lid(1), Rect::new(0, 0, 8, 8)).unwrap();
     // Collée au verre sans le toucher.
-    scene.damage(LayerId(1), Rect::new(40, 16, 4, 4)).unwrap();
+    scene.damage(lid(1), Rect::new(40, 16, 4, 4)).unwrap();
     let frame = scene.frame();
     let clips: Vec<Rect> = frame.passes.iter().map(|p| p.clip).collect();
     assert_eq!(clips, [Rect::new(0, 0, 8, 8), Rect::new(40, 16, 4, 4)]);
@@ -117,9 +117,9 @@ fn zones_that_touch_the_same_glass_become_one_pass() {
         layer(1, Rect::new(0, 0, 64, 64), Material::None),
         layer(2, GLASS, Material::Blur),
     ]);
-    scene.damage(LayerId(1), Rect::new(17, 17, 2, 2)).unwrap();
-    scene.damage(LayerId(1), Rect::new(30, 30, 2, 2)).unwrap();
-    scene.damage(LayerId(1), Rect::new(0, 60, 2, 2)).unwrap();
+    scene.damage(lid(1), Rect::new(17, 17, 2, 2)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 30, 2, 2)).unwrap();
+    scene.damage(lid(1), Rect::new(0, 60, 2, 2)).unwrap();
     let frame = scene.frame();
     let clips: Vec<Rect> = frame.passes.iter().map(|p| p.clip).collect();
     // Le verre une seule fois : deux passes le floutant chacune liraient,
@@ -139,7 +139,7 @@ fn glasses_that_overlap_are_widened_together() {
     ]);
     // Seul le premier verre est touché ; mais la passe qui le contient
     // touche le second.
-    scene.damage(LayerId(1), Rect::new(17, 17, 2, 2)).unwrap();
+    scene.damage(lid(1), Rect::new(17, 17, 2, 2)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, Rect::new(16, 16, 40, 40));
@@ -175,9 +175,9 @@ fn an_invisible_glass_blurs_nothing() {
         layer(1, Rect::new(0, 0, 64, 64), Material::None),
         layer(2, GLASS, Material::Blur),
     ]);
-    scene.set_opacity(LayerId(2), 0).unwrap();
+    scene.set_opacity(lid(2), 0).unwrap();
     settle(&mut scene);
-    scene.damage(LayerId(1), Rect::new(20, 20, 1, 1)).unwrap();
+    scene.damage(lid(1), Rect::new(20, 20, 1, 1)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes[0].clip, Rect::new(20, 20, 1, 1));
     assert!(
@@ -194,12 +194,12 @@ fn changing_the_material_damages_the_layer() {
         layer(1, Rect::new(0, 0, 64, 64), Material::None),
         layer(2, GLASS, Material::None),
     ]);
-    scene.set_material(LayerId(2), Material::None).unwrap();
+    scene.set_material(lid(2), Material::None).unwrap();
     assert!(!scene.is_damaged(), "le même matériau : rien à refaire");
-    scene.set_material(LayerId(2), Material::Blur).unwrap();
+    scene.set_material(lid(2), Material::Blur).unwrap();
     assert_eq!(scene.frame().passes[0].clip, GLASS);
     assert_eq!(
-        scene.set_material(LayerId(9), Material::Blur),
+        scene.set_material(lid(9), Material::Blur),
         Err(SceneError::UnknownLayer)
     );
 }
@@ -209,6 +209,7 @@ fn a_system_layer_takes_no_material() {
     // Exigence OJ-7 : une couche du système est opaque et sans matériau.
     let mut scene = Scene::new(64, 64, 0xFF00_0000);
     let mut system = layer(1, GLASS, Material::Blur);
+    system.id = LayerId::system(1);
     system.system = true;
     system.content = Content::Surface(SurfaceId::system(1));
     assert_eq!(scene.push(system), Err(SceneError::SystemLayerMustBeOpaque));
@@ -216,7 +217,7 @@ fn a_system_layer_takes_no_material() {
     scene.push(system).unwrap();
     settle(&mut scene);
     assert_eq!(
-        scene.set_material(LayerId(1), Material::Blur),
+        scene.set_material(LayerId::system(1), Material::Blur),
         Err(SceneError::SystemLayerMustBeOpaque)
     );
     assert!(!scene.is_damaged());
@@ -256,7 +257,7 @@ fn every_blur_of_a_frame_is_whole_and_inside_its_pass() {
         }
         settle(&mut scene);
         for _ in 0..4 {
-            let id = LayerId(next(6).cast_unsigned());
+            let id = lid(next(6).cast_unsigned());
             scene
                 .damage(
                     id,
@@ -303,4 +304,45 @@ fn every_blur_of_a_frame_is_whole_and_inside_its_pass() {
 fn settle(scene: &mut Scene) {
     let _ = scene.frame();
     scene.done();
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : chacune à son client, pour que la part de flou d'un
+/// client ne joue que là où l'essai le veut (`lid_of`).
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(n, 0)
 }

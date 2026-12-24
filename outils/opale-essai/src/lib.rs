@@ -7,6 +7,7 @@
 //! ni d'une carte.
 
 use opale_rendu::{Carte, render};
+use opale_scene::registre::{Bornes, ClientId, Registre};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, Source, SurfaceId};
 use std::collections::BTreeMap;
 
@@ -82,21 +83,38 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
     // La bande de confiance : les lignes du haut, où rien d'une application
     // ne se voit. Écrit à part de la scène, d'après la seule hauteur.
     let band = i64::from(scene.trust_band().h);
-    // Les verres floutés : les huit premiers qui se voient.
-    let mut glasses = 0;
-    for layer in scene.layers() {
+    // Les verres floutés : ceux qui se voient, deux au plus par client et
+    // huit en tout. Recompté ici sans rien demander à la scène.
+    let mut owners: Vec<Option<ClientId>> = Vec::new();
+    // Ce qui se voit d'une couche, en coordonnées closes ; `None` si rien.
+    let seen = |layer: &Layer| {
+        let top = if layer.system { 0 } else { band };
+        let (x0, y0) = (
+            i64::from(layer.rect.x).max(0),
+            i64::from(layer.rect.y).max(top),
+        );
+        let x1 = (i64::from(layer.rect.x) + i64::from(layer.rect.w)).min(w);
+        let y1 = (i64::from(layer.rect.y) + i64::from(layer.rect.h)).min(h);
+        (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+    };
+    for (rank, layer) in scene.layers().iter().enumerate() {
         let top = if layer.system { 0 } else { band };
         if layer.material == Material::Blur && layer.opacity != 0 {
             // Ce qui se voit du verre : dans l'écran, sous la bande.
-            let (x0, y0) = (
-                i64::from(layer.rect.x).max(0),
-                i64::from(layer.rect.y).max(top),
-            );
-            let x1 = (i64::from(layer.rect.x) + i64::from(layer.rect.w)).min(w);
-            let y1 = (i64::from(layer.rect.y) + i64::from(layer.rect.h)).min(h);
-            if x0 < x1 && y0 < y1 {
-                glasses += 1;
-                if glasses <= 8 {
+            if let Some((x0, y0, x1, y1)) = seen(layer) {
+                // Caché : une couche devant lui, un aplat opaque à pleine
+                // opacité, le recouvre en entier.
+                let hidden = scene.layers().iter().skip(rank + 1).any(|above| {
+                    above.opacity == 255
+                        && matches!(above.content, Content::Fill(c) if c >> 24 == 0xFF)
+                        && seen(above).is_some_and(|(a0, b0, a1, b1)| {
+                            a0 <= x0 && b0 <= y0 && a1 >= x1 && b1 >= y1
+                        })
+                });
+                let owner = layer.id.owner();
+                let held = owners.iter().filter(|o| **o == owner).count();
+                if !hidden && held < 2 && owners.len() < 8 {
+                    owners.push(owner);
                     frost(&mut out, screen, (x0, y0, x1 - 1, y1 - 1));
                 }
             }
@@ -113,7 +131,7 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
                 }
                 let texel = match layer.content {
                     Content::Fill(color) => Some(color),
-                    Content::Surface(id) => match surfaces.get(&id.0) {
+                    Content::Surface(id) => match surfaces.get(&id.raw()) {
                         Some((sw, sh, pixels)) if lx < i64::from(*sw) && ly < i64::from(*sh) => {
                             Some(pixels[(ly * i64::from(*sw) + lx) as usize])
                         }
@@ -183,6 +201,11 @@ pub struct Campagne {
     next: u32,
     /// Rang de la prochaine surface du système.
     system: u32,
+    /// La seule fabrique des identifiants d'application.
+    registre: Registre,
+    /// Une surface d'application que personne ne montre : ce qu'une couche
+    /// du système tente parfois d'afficher.
+    foreign: SurfaceId,
 }
 
 impl Campagne {
@@ -200,19 +223,32 @@ impl Campagne {
             // Dans l'écran par construction.
             let _ = scene.set_trust_band(rows);
         }
+        let mut registre = Registre::new(Bornes {
+            surfaces: usize::MAX,
+            surfaces_per_client: usize::MAX,
+            layers: usize::MAX,
+            layers_per_client: usize::MAX,
+        });
+        // Un registre neuf ne refuse pas sa première surface ; à défaut, la
+        // surface du système de rang le plus haut, que rien n'emploie.
+        let foreign = registre
+            .open(ClientId(u32::MAX), 0)
+            .unwrap_or(SurfaceId::system(u32::MAX));
         Self {
             rng,
             scene,
             surfaces: Surfaces::new(),
             next: 0,
             system: 0,
+            registre,
+            foreign,
         }
     }
 
     /// Donne à la carte et au témoin une surface neuve, de taille au hasard
     /// (parfois plus petite que sa couche). Une fois sur huit ses pixels ne
     /// sont pas prémultipliés : un client n'est pas cru sur parole.
-    fn upload(&mut self, carte: &mut impl Carte, id: u32) -> Result<(), String> {
+    fn upload(&mut self, carte: &mut impl Carte, id: SurfaceId) -> Result<(), String> {
         let (w, h) = (1 + self.rng.below(40) as u32, 1 + self.rng.below(40) as u32);
         let raw = self.rng.below(8) == 0;
         let pixels: Vec<u32> = (0..w * h)
@@ -225,9 +261,9 @@ impl Campagne {
             })
             .collect();
         carte
-            .upload(SurfaceId(id), w, h, &pixels)
+            .upload(id, w, h, &pixels)
             .map_err(|e| format!("téléversement refusé : {e:?}"))?;
-        self.surfaces.insert(id, (w, h, pixels));
+        self.surfaces.insert(id.raw(), (w, h, pixels));
         Ok(())
     }
 
@@ -240,32 +276,39 @@ impl Campagne {
         match self.rng.below(if ids.is_empty() { 1 } else { 10 }) {
             0 | 1 => {
                 self.next += 1;
-                let content = if self.rng.below(2) == 0 {
-                    Content::Fill(colour(&mut self.rng))
-                } else {
-                    Content::Surface(SurfaceId(self.next))
-                };
                 // Une fois sur six, une couche du système : opaque, et ses
                 // surfaces sont du système (les huit premières seulement :
-                // la carte n'en garde pas plus).
+                // la carte n'en garde pas plus). Sinon la couche est à l'un
+                // de six clients, et ses identifiants viennent du
+                // registre.
                 let system = self.rng.below(6) == 0;
-                // Une fois sur huit, une surface que la carte n'a pas.
-                if let (false, Content::Surface(id)) = (system, content)
-                    && self.rng.below(8) != 0
-                {
-                    self.upload(carte, id.0)?;
-                }
-                let content = match content {
-                    Content::Fill(color) if system => Content::Fill(color | 0xFF00_0000),
-                    Content::Surface(_) if system => {
-                        let id = SurfaceId::system(self.system % 8);
+                let client = ClientId(self.rng.below(6) as u32);
+                let registre_error = |e| format!("le registre refuse : {e:?}");
+                let id = if system {
+                    LayerId::system(self.next)
+                } else {
+                    self.registre
+                        .open_layer(client, self.next)
+                        .map_err(registre_error)?
+                };
+                let content = if self.rng.below(2) == 0 {
+                    let color = colour(&mut self.rng);
+                    Content::Fill(if system { color | 0xFF00_0000 } else { color })
+                } else {
+                    let surface = if system {
+                        let surface = SurfaceId::system(self.system % 8);
                         self.system += 1;
-                        if self.rng.below(8) != 0 {
-                            self.upload(carte, id.0)?;
-                        }
-                        Content::Surface(id)
+                        surface
+                    } else {
+                        self.registre
+                            .open(client, self.next)
+                            .map_err(registre_error)?
+                    };
+                    // Une fois sur huit, une surface que la carte n'a pas.
+                    if self.rng.below(8) != 0 {
+                        self.upload(carte, surface)?;
                     }
-                    other => other,
+                    Content::Surface(surface)
                 };
                 let opacity = if system || self.rng.below(2) == 0 {
                     255
@@ -280,13 +323,28 @@ impl Campagne {
                     Material::None
                 };
                 let layer = Layer {
-                    id: LayerId(self.next),
+                    id,
                     rect,
                     content,
                     opacity,
                     system,
                     material,
                 };
+                // Une fois sur huit, d'abord la même couche avec la marque
+                // inverse de son identifiant : toujours refusée.
+                if self.rng.below(8) == 0 {
+                    let forged = Layer {
+                        system: !system,
+                        material: Material::None,
+                        opacity: 255,
+                        content: Content::Fill(0xFF00_0000),
+                        ..layer
+                    };
+                    match self.scene.push(forged) {
+                        Err(opale_scene::SceneError::ForeignLayer) => {}
+                        other => return Err(format!("couche étrangère admise : {other:?}")),
+                    }
+                }
                 self.scene.push(layer).map_err(scene_error)
             }
             2 => {
@@ -318,7 +376,7 @@ impl Campagne {
                 if self.rng.below(4) == 0 {
                     let system = self.scene.layers().iter().any(|l| l.id == id && l.system);
                     let foreign = if system {
-                        SurfaceId(1)
+                        self.foreign
                     } else {
                         SurfaceId::system(0)
                     };
@@ -346,7 +404,7 @@ impl Campagne {
                 let Content::Surface(surface) = layer.content else {
                     return Ok(());
                 };
-                let known = self.surfaces.get(&surface.0).map(|(w, h, _)| (*w, *h));
+                let known = self.surfaces.get(&surface.raw()).map(|(w, h, _)| (*w, *h));
                 match known {
                     // Une fois sur deux, seule une zone de la surface
                     // change : elle seule est donnée à la carte, et abîmée.
@@ -360,7 +418,7 @@ impl Campagne {
                         carte
                             .update(surface, zone, &part)
                             .map_err(|e| format!("mise à jour refusée : {e:?}"))?;
-                        if let Some((_, _, pixels)) = self.surfaces.get_mut(&surface.0) {
+                        if let Some((_, _, pixels)) = self.surfaces.get_mut(&surface.raw()) {
                             for (i, value) in part.iter().enumerate() {
                                 let (col, row) = (i as u32 % pw, i as u32 / pw);
                                 pixels[((y + row) * w + x + col) as usize] = *value;
@@ -369,7 +427,7 @@ impl Campagne {
                         self.scene.damage(id, zone).map_err(scene_error)?;
                     }
                     _ => {
-                        self.upload(carte, surface.0)?;
+                        self.upload(carte, surface)?;
                         self.scene
                             .damage(id, Rect::new(0, 0, layer.rect.w, layer.rect.h))
                             .map_err(scene_error)?;

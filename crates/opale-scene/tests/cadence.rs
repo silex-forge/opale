@@ -19,7 +19,7 @@ const H: u32 = 120;
 
 fn layer(id: u32, rect: Rect, content: Content) -> Layer {
     Layer {
-        id: LayerId(id),
+        id: lid(id),
         rect,
         content,
         opacity: 255,
@@ -32,11 +32,7 @@ fn layer(id: u32, rect: Rect, content: Content) -> Layer {
 fn desk() -> Scene {
     let mut scene = Scene::new(W, H, 0xFF10_1010);
     scene
-        .push(layer(
-            1,
-            Rect::new(0, 0, W, H),
-            Content::Surface(SurfaceId(1)),
-        ))
+        .push(layer(1, Rect::new(0, 0, W, H), Content::Surface(sid(1))))
         .unwrap();
     settle(&mut scene);
     scene
@@ -53,7 +49,7 @@ fn cost(frame: &Frame) -> u64 {
 #[test]
 fn a_small_change_costs_its_rectangle_and_nothing_else() {
     let mut scene = desk();
-    scene.damage(LayerId(1), Rect::new(40, 30, 16, 16)).unwrap();
+    scene.damage(lid(1), Rect::new(40, 30, 16, 16)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, Rect::new(40, 30, 16, 16));
@@ -63,10 +59,8 @@ fn a_small_change_costs_its_rectangle_and_nothing_else() {
 #[test]
 fn two_distant_changes_stay_two_small_passes() {
     let mut scene = desk();
-    scene.damage(LayerId(1), Rect::new(0, 0, 10, 10)).unwrap();
-    scene
-        .damage(LayerId(1), Rect::new(180, 100, 10, 10))
-        .unwrap();
+    scene.damage(lid(1), Rect::new(0, 0, 10, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(180, 100, 10, 10)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 2);
     assert_eq!(
@@ -81,23 +75,23 @@ fn two_changes_that_overlap_are_paid_once() {
     let mut scene = desk();
     // Deux rectangles de 20 × 10 qui se recouvrent de moitié : leur union
     // (30 × 10 = 300) coûte moins que les deux (400).
-    scene.damage(LayerId(1), Rect::new(10, 10, 20, 10)).unwrap();
-    scene.damage(LayerId(1), Rect::new(20, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(20, 10, 20, 10)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, Rect::new(10, 10, 30, 10));
 
     // Deux rectangles côte à côte : l'union coûte autant, une passe de moins.
     let mut scene = desk();
-    scene.damage(LayerId(1), Rect::new(10, 10, 20, 10)).unwrap();
-    scene.damage(LayerId(1), Rect::new(30, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 10, 20, 10)).unwrap();
     assert_eq!(scene.frame().passes.len(), 1);
 
     // Deux rectangles en croix : leur englobant (30 × 30 = 900) coûterait
     // plus que les deux (2 × 300) ; ils restent deux.
     let mut scene = desk();
-    scene.damage(LayerId(1), Rect::new(10, 20, 30, 10)).unwrap();
-    scene.damage(LayerId(1), Rect::new(20, 10, 10, 30)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 20, 30, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(20, 10, 10, 30)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 2);
     assert_eq!(cost(&frame), 600);
@@ -108,9 +102,9 @@ fn merging_goes_on_until_nothing_more_is_worth_it() {
     let mut scene = desk();
     // Trois rectangles en chaîne : A et C ne se touchent pas, mais chacun
     // recouvre B.
-    scene.damage(LayerId(1), Rect::new(10, 10, 20, 10)).unwrap();
-    scene.damage(LayerId(1), Rect::new(50, 10, 20, 10)).unwrap();
-    scene.damage(LayerId(1), Rect::new(25, 10, 30, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(50, 10, 20, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(25, 10, 30, 10)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 1);
     assert_eq!(frame.passes[0].clip, Rect::new(10, 10, 60, 10));
@@ -131,7 +125,7 @@ fn random_damage_is_covered_and_no_two_passes_are_worth_merging() {
         for _ in 0..=next(12) {
             let (x, y) = (next(u64::from(W)), next(u64::from(H)));
             let rect = Rect::new(x as i32, y as i32, 1 + next(40), 1 + next(40));
-            scene.damage(LayerId(1), rect).unwrap();
+            scene.damage(lid(1), rect).unwrap();
             asked.push(rect.intersect(&Rect::new(0, 0, W, H)));
         }
         let frame = scene.frame();
@@ -178,7 +172,7 @@ fn what_an_opaque_fill_covers_is_not_drawn() {
     settle(&mut scene);
     // Une zone toute sous l'aplat opaque : la surface du dessous n'est pas
     // tirée, ce qui est au-dessus l'est.
-    scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 30, 10, 10)).unwrap();
     let frame = scene.frame();
     let sources: Vec<Source> = frame.passes[0].draws.iter().map(|d| d.source).collect();
     assert_eq!(
@@ -188,7 +182,7 @@ fn what_an_opaque_fill_covers_is_not_drawn() {
 
     // Une zone qui dépasse de l'aplat : tout est tiré.
     settle(&mut scene);
-    scene.damage(LayerId(1), Rect::new(10, 30, 30, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 30, 30, 10)).unwrap();
     assert_eq!(scene.frame().passes[0].draws.len(), 3);
 }
 
@@ -200,7 +194,7 @@ fn a_fill_that_lets_something_through_hides_nothing() {
         fill.opacity = opacity;
         scene.push(fill).unwrap();
         settle(&mut scene);
-        scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
+        scene.damage(lid(1), Rect::new(30, 30, 10, 10)).unwrap();
         assert_eq!(
             scene.frame().passes[0].draws.len(),
             2,
@@ -213,11 +207,11 @@ fn a_fill_that_lets_something_through_hides_nothing() {
         .push(layer(
             2,
             Rect::new(20, 20, 100, 60),
-            Content::Surface(SurfaceId(2)),
+            Content::Surface(sid(2)),
         ))
         .unwrap();
     settle(&mut scene);
-    scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 30, 10, 10)).unwrap();
     assert_eq!(scene.frame().passes[0].draws.len(), 2);
 }
 
@@ -228,7 +222,7 @@ fn an_opaque_glass_hides_what_is_under_it_and_blurs_nothing() {
     glass.material = Material::Blur;
     scene.push(glass).unwrap();
     settle(&mut scene);
-    scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 30, 10, 10)).unwrap();
     let frame = scene.frame();
     // Le verre touché est entier dans la passe ; son flou ne se verrait pas.
     assert_eq!(frame.passes[0].clip, Rect::new(20, 20, 100, 60));
@@ -245,7 +239,7 @@ fn of_two_opaque_fills_only_the_upper_one_is_drawn() {
             .unwrap();
     }
     settle(&mut scene);
-    scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
+    scene.damage(lid(1), Rect::new(30, 30, 10, 10)).unwrap();
     let sources: Vec<Source> = scene.frame().passes[0]
         .draws
         .iter()
@@ -258,4 +252,44 @@ fn of_two_opaque_fills_only_the_upper_one_is_drawn() {
 fn settle(scene: &mut Scene) {
     let _ = scene.frame();
     scene.done();
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(0, n)
 }

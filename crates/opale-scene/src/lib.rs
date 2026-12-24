@@ -31,6 +31,9 @@ pub const SYSTEM_LAYERS: usize = 8;
 /// Nombre maximal de verres dépolis floutés par image (conception, § 3.5) :
 /// les suivants, de l'arrière vers l'avant, sont tirés sans flou.
 pub const MAX_BLURS: usize = 8;
+/// Verres floutés par client, au plus : une application qui pose tous les
+/// verres qu'elle peut ne prive pas les autres des leurs.
+pub const MAX_BLURS_PER_CLIENT: usize = 2;
 /// Nombre maximal de zones abîmées retenues ; au-delà, elles sont fondues
 /// dans leur rectangle englobant.
 pub const MAX_DAMAGE: usize = 16;
@@ -139,15 +142,18 @@ impl Rect {
 }
 
 /// Identifiant d'une surface : des pixels que la carte garde en texture.
+///
+/// **Personne ne fabrique l'identifiant d'une surface d'application** : il
+/// n'a pas de constructeur public. Seul le registre
+/// ([`registre::Registre::open`]) en délivre, pour le client qui la
+/// demande ; le système a sa moitié ([`SurfaceId::system`]). Une scène ne
+/// se construit donc qu'à travers le registre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SurfaceId(pub u32);
+pub struct SurfaceId(u32);
 
 impl SurfaceId {
-    /// Le premier identifiant des surfaces du système. Les identifiants
-    /// sont attribués par le service, jamais par un client ([`Registre`]) :
-    /// aucune application ne reçoit un identifiant de cette moitié.
-    ///
-    /// [`Registre`]: crate::registre::Registre
+    /// Le premier identifiant des surfaces du système : aucune application
+    /// ne reçoit un identifiant de cette moitié.
     pub const SYSTEM: u32 = 0x8000_0000;
 
     /// La surface du système de ce rang.
@@ -161,11 +167,80 @@ impl SurfaceId {
     pub const fn is_system(self) -> bool {
         self.0 >= Self::SYSTEM
     }
+
+    /// Le nombre sous l'identifiant (clé de table, journal). On ne refait
+    /// pas un identifiant à partir de lui.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Réservé au registre.
+    pub(crate) const fn application(raw: u32) -> Self {
+        Self(raw)
+    }
 }
 
-/// Identifiant d'une couche.
+/// Identifiant d'une couche, avec son propriétaire.
+///
+/// Comme pour les surfaces, **personne ne fabrique l'identifiant d'une
+/// couche d'application** : le registre le délivre
+/// ([`registre::Registre::open_layer`]) et y inscrit le client. Une
+/// application ne peut donc ni nommer la couche d'une autre ou du système
+/// (le registre ne traduit que ses propres numéros), ni occuper d'avance
+/// un identifiant. Le système a sa moitié ([`LayerId::system`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LayerId(pub u32);
+pub struct LayerId {
+    raw: u32,
+    /// Le client propriétaire ; sans objet pour une couche du système.
+    client: u32,
+}
+
+impl LayerId {
+    /// Le premier identifiant des couches du système.
+    pub const SYSTEM: u32 = 0x8000_0000;
+
+    /// La couche du système de ce rang.
+    #[must_use]
+    pub const fn system(rank: u32) -> Self {
+        Self {
+            raw: Self::SYSTEM | rank,
+            client: u32::MAX,
+        }
+    }
+
+    /// Cette couche est-elle du système ?
+    #[must_use]
+    pub const fn is_system(self) -> bool {
+        self.raw >= Self::SYSTEM
+    }
+
+    /// Le nombre sous l'identifiant (journal). On ne refait pas un
+    /// identifiant à partir de lui.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.raw
+    }
+
+    /// Le client à qui est cette couche ; `None` pour une couche du
+    /// système.
+    #[must_use]
+    pub const fn owner(self) -> Option<registre::ClientId> {
+        if self.is_system() {
+            None
+        } else {
+            Some(registre::ClientId(self.client))
+        }
+    }
+
+    /// Réservé au registre.
+    pub(crate) const fn application(raw: u32, client: registre::ClientId) -> Self {
+        Self {
+            raw,
+            client: client.0,
+        }
+    }
+}
 
 /// Ce qui remplit une couche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +298,11 @@ pub enum SceneError {
     /// Une couche d'application ne montre pas une surface du système, ni
     /// une couche du système une surface d'application.
     ForeignSurface,
+    /// La marque « du système » d'une couche et son identifiant se
+    /// contredisent : une couche du système porte un identifiant du système
+    /// ([`LayerId::system`]), une couche d'application un identifiant du
+    /// registre.
+    ForeignLayer,
     /// La bande de confiance dépasse de l'écran.
     OutOfScreen,
     /// Une couleur dont un canal dépasse l'alpha.
@@ -390,17 +470,47 @@ impl Scene {
         layer.rect.intersect(&area)
     }
 
-    /// Les verres floutés : les [`MAX_BLURS`] premiers verres visibles, de
-    /// l'arrière vers l'avant. Les autres sont tirés sans flou : le coût
-    /// d'une image ne croît pas avec le nombre de verres qu'une application
-    /// pose.
+    /// Cette couche est-elle un aplat opaque qui recouvre toute cette zone ?
+    /// Une surface n'est jamais tenue pour opaque : la scène ne connaît pas
+    /// ses pixels.
+    fn hides(&self, layer: &Layer, zone: &Rect) -> bool {
+        layer.opacity == u8::MAX
+            && matches!(layer.content, Content::Fill(c) if c >= 0xFF00_0000)
+            && self.seen(layer).contains(zone)
+    }
+
+    /// Les verres floutés, de l'arrière vers l'avant : les verres qui se
+    /// voient, [`MAX_BLURS_PER_CLIENT`] au plus par client et [`MAX_BLURS`]
+    /// en tout. Les autres sont tirés sans flou : le coût d'une image ne
+    /// croît pas avec le nombre de verres posés, et un client ne prend pas
+    /// la part des autres.
+    ///
+    /// Un verre qu'une seule couche devant lui recouvre en entier d'un
+    /// aplat opaque ne se voit pas et ne compte pas. (Un verre caché par
+    /// plusieurs couches réunies compte encore : leur union n'est pas
+    /// calculée.)
     fn frosted(&self) -> Vec<LayerId> {
-        self.layers
-            .iter()
-            .filter(|l| l.material == Material::Blur && l.opacity != 0 && !self.seen(l).is_empty())
-            .take(MAX_BLURS)
-            .map(|l| l.id)
-            .collect()
+        let mut chosen: Vec<LayerId> = Vec::new();
+        for (rank, layer) in self.layers.iter().enumerate() {
+            if chosen.len() >= MAX_BLURS {
+                break;
+            }
+            let seen = self.seen(layer);
+            if layer.material != Material::Blur || layer.opacity == 0 || seen.is_empty() {
+                continue;
+            }
+            let hidden = self
+                .layers
+                .iter()
+                .skip(rank.saturating_add(1))
+                .any(|above| self.hides(above, &seen));
+            let owner = layer.id.owner();
+            let held = chosen.iter().filter(|id| id.owner() == owner).count();
+            if !hidden && held < MAX_BLURS_PER_CLIENT {
+                chosen.push(layer.id);
+            }
+        }
+        chosen
     }
 
     /// Cette couche est-elle un verre flouté ?
@@ -433,10 +543,16 @@ impl Scene {
     /// Retient une zone abîmée (rognée à l'écran).
     fn mark(&mut self, rect: Rect) {
         let rect = rect.intersect(&self.screen);
-        if rect.is_empty() || self.damage.iter().any(|d| d.contains(&rect)) {
+        if rect.is_empty() {
             return;
         }
+        // Compté avant de regarder si la zone est déjà abîmée : un dégât
+        // contenu dans une zone qu'une image partie est en train de rendre
+        // n'est pas dans cette image, et `done` ne doit pas l'effacer.
         self.epoch = self.epoch.wrapping_add(1);
+        if self.damage.iter().any(|d| d.contains(&rect)) {
+            return;
+        }
         self.damage.retain(|d| !rect.contains(d));
         if self.damage.len() >= MAX_DAMAGE {
             let all = self.damage.iter().fold(rect, |all, d| all.union(d));
@@ -452,6 +568,9 @@ impl Scene {
             && !premultiplied(color)
         {
             return Err(SceneError::NotPremultiplied);
+        }
+        if layer.id.is_system() != layer.system {
+            return Err(SceneError::ForeignLayer);
         }
         if let Content::Surface(id) = layer.content
             && id.is_system() != layer.system
@@ -700,11 +819,7 @@ impl Scene {
         // opaque : rien de ce qui est dessous ne se verrait, ni son propre
         // flou. Une surface n'est jamais tenue pour opaque : la scène ne
         // connaît pas ses pixels.
-        let cover = self.layers.iter().rposition(|l| {
-            l.opacity == u8::MAX
-                && matches!(l.content, Content::Fill(c) if c >= 0xFF00_0000)
-                && self.seen(l).contains(clip)
-        });
+        let cover = self.layers.iter().rposition(|l| self.hides(l, clip));
         let frosted = self.frosted();
         for (rank, layer) in self.layers.iter().enumerate() {
             if cover.is_some_and(|cover| rank < cover) {
@@ -752,6 +867,14 @@ impl Scene {
 mod tests {
     use super::*;
 
+    fn sid(n: u32) -> SurfaceId {
+        SurfaceId::application(n)
+    }
+
+    fn lid(n: u32) -> LayerId {
+        LayerId::application(n, crate::registre::ClientId(0))
+    }
+
     /// L'image, rendue sans encombre : plus rien n'est abîmé ensuite.
     fn take(scene: &mut Scene) -> Frame {
         let frame = scene.frame();
@@ -762,7 +885,7 @@ mod tests {
 
     fn fill(id: u32, rect: Rect, color: u32) -> Layer {
         Layer {
-            id: LayerId(id),
+            id: lid(id),
             rect,
             content: Content::Fill(color),
             opacity: 255,
@@ -831,9 +954,9 @@ mod tests {
             .unwrap();
         scene
             .push(Layer {
-                id: LayerId(2),
+                id: lid(2),
                 rect: Rect::new(-10, 20, 30, 200),
-                content: Content::Surface(SurfaceId(7)),
+                content: Content::Surface(sid(7)),
                 opacity: 128,
                 system: false,
                 material: Material::None,
@@ -856,7 +979,7 @@ mod tests {
                     dst: Rect::new(0, 20, 20, 80),
                     // La couche commence à −10 : son pixel 10 est au bord de l'écran.
                     source: Source::Surface {
-                        id: SurfaceId(7),
+                        id: sid(7),
                         x: 10,
                         y: 0,
                         opacity: 128
@@ -874,25 +997,19 @@ mod tests {
             .push(fill(1, Rect::new(0, 0, 10, 10), 0xFF11_1111))
             .unwrap();
         take(&mut scene);
-        scene
-            .set_rect(LayerId(1), Rect::new(50, 50, 10, 10))
-            .unwrap();
+        scene.set_rect(lid(1), Rect::new(50, 50, 10, 10)).unwrap();
         let clips: Vec<Rect> = take(&mut scene).passes.iter().map(|p| p.clip).collect();
         assert_eq!(clips, [Rect::new(0, 0, 10, 10), Rect::new(50, 50, 10, 10)]);
         // Le même rectangle : rien n'a changé, rien n'est abîmé.
-        scene
-            .set_rect(LayerId(1), Rect::new(50, 50, 10, 10))
-            .unwrap();
+        scene.set_rect(lid(1), Rect::new(50, 50, 10, 10)).unwrap();
         assert!(!scene.is_damaged());
         // Une zone de la couche, dans son repère, rognée à la couche.
-        scene.damage(LayerId(1), Rect::new(8, -4, 10, 10)).unwrap();
+        scene.damage(lid(1), Rect::new(8, -4, 10, 10)).unwrap();
         assert_eq!(take(&mut scene).passes[0].clip, Rect::new(58, 50, 2, 6));
         // Hors de l'écran : rien.
-        scene
-            .set_rect(LayerId(1), Rect::new(500, 500, 10, 10))
-            .unwrap();
+        scene.set_rect(lid(1), Rect::new(500, 500, 10, 10)).unwrap();
         take(&mut scene);
-        scene.damage(LayerId(1), Rect::new(0, 0, 10, 10)).unwrap();
+        scene.damage(lid(1), Rect::new(0, 0, 10, 10)).unwrap();
         assert!(!scene.is_damaged());
     }
 
@@ -906,21 +1023,18 @@ mod tests {
             .push(fill(2, Rect::new(5, 5, 10, 10), 0xFF22_2222))
             .unwrap();
         take(&mut scene);
-        scene.raise(LayerId(2)).unwrap();
+        scene.raise(lid(2)).unwrap();
         assert!(!scene.is_damaged(), "déjà devant");
-        scene.raise(LayerId(1)).unwrap();
-        assert_eq!(scene.layers().last().unwrap().id, LayerId(1));
+        scene.raise(lid(1)).unwrap();
+        assert_eq!(scene.layers().last().unwrap().id, lid(1));
         assert_eq!(take(&mut scene).passes[0].clip, Rect::new(0, 0, 10, 10));
-        assert_eq!(scene.remove(LayerId(2)).unwrap().id, LayerId(2));
+        assert_eq!(scene.remove(lid(2)).unwrap().id, lid(2));
         assert_eq!(take(&mut scene).passes[0].clip, Rect::new(5, 5, 10, 10));
-        assert_eq!(scene.remove(LayerId(2)), Err(SceneError::UnknownLayer));
-        assert_eq!(scene.raise(LayerId(9)), Err(SceneError::UnknownLayer));
+        assert_eq!(scene.remove(lid(2)), Err(SceneError::UnknownLayer));
+        assert_eq!(scene.raise(lid(9)), Err(SceneError::UnknownLayer));
+        assert_eq!(scene.set_opacity(lid(9), 1), Err(SceneError::UnknownLayer));
         assert_eq!(
-            scene.set_opacity(LayerId(9), 1),
-            Err(SceneError::UnknownLayer)
-        );
-        assert_eq!(
-            scene.damage(LayerId(9), Rect::default()),
+            scene.damage(lid(9), Rect::default()),
             Err(SceneError::UnknownLayer)
         );
     }
@@ -945,11 +1059,11 @@ mod tests {
         assert_eq!(frame.passes[0].draws.len(), MAX_DAMAGE + 1);
         // Une zone déjà couverte n'est pas retenue deux fois ; une zone qui
         // en couvre d'autres les remplace.
-        scene.set_opacity(LayerId(0), 200).unwrap();
-        scene.set_opacity(LayerId(0), 100).unwrap();
+        scene.set_opacity(lid(0), 200).unwrap();
+        scene.set_opacity(lid(0), 100).unwrap();
         assert_eq!(take(&mut scene).passes.len(), 1);
-        scene.set_opacity(LayerId(0), 50).unwrap();
-        scene.set_rect(LayerId(1), Rect::new(0, 0, 900, 9)).unwrap();
+        scene.set_opacity(lid(0), 50).unwrap();
+        scene.set_rect(lid(1), Rect::new(0, 0, 900, 9)).unwrap();
         assert_eq!(take(&mut scene).passes.len(), 1);
     }
 
@@ -964,6 +1078,7 @@ mod tests {
         );
         // Couche du système : ni opacité réduite, ni aplat translucide.
         let system = Layer {
+            id: LayerId::system(1),
             system: true,
             ..fill(1, rect, 0xFF00_0000)
         };
@@ -984,11 +1099,11 @@ mod tests {
         scene.push(system).unwrap();
         take(&mut scene);
         assert_eq!(
-            scene.set_opacity(LayerId(1), 10),
+            scene.set_opacity(LayerId::system(1), 10),
             Err(SceneError::SystemLayerMustBeOpaque)
         );
         assert_eq!(
-            scene.set_content(LayerId(1), Content::Fill(0x1000_0000)),
+            scene.set_content(LayerId::system(1), Content::Fill(0x1000_0000)),
             Err(SceneError::SystemLayerMustBeOpaque)
         );
         // Un changement refusé ne change rien et n'abîme rien.

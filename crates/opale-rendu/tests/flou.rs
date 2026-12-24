@@ -24,13 +24,13 @@ fn screen(pixel: impl Fn(u32, u32) -> u32) -> FausseCarte {
     let pixels: Vec<u32> = (0..SIDE * SIDE)
         .map(|i| pixel(i % SIDE, i / SIDE) | 0xFF00_0000)
         .collect();
-    carte.upload(SurfaceId(1), SIDE, SIDE, &pixels).unwrap();
+    carte.upload(sid(1), SIDE, SIDE, &pixels).unwrap();
     let all = Rect::new(0, 0, SIDE, SIDE);
     carte.begin(all, 0).unwrap();
     carte
         .draw(&Tirage::Couche {
             dst: all,
-            surface: SurfaceId(1),
+            surface: sid(1),
             x: 0,
             y: 0,
             opacity: 255,
@@ -50,7 +50,7 @@ fn blur(carte: &mut FausseCarte, dst: Rect) {
     carte
         .draw(&Tirage::Couche {
             dst: all,
-            surface: SurfaceId(1),
+            surface: sid(1),
             x: 0,
             y: 0,
             opacity: 255,
@@ -216,21 +216,21 @@ fn the_planner_plays_the_blur_of_a_glass_layer() {
     let stripes: Vec<u32> = (0..SIDE * SIDE)
         .map(|i| if i % 2 == 0 { 0xFFFF_FFFF } else { 0xFF00_0000 })
         .collect();
-    carte.upload(SurfaceId(1), SIDE, SIDE, &stripes).unwrap();
+    carte.upload(sid(1), SIDE, SIDE, &stripes).unwrap();
     let mut scene = Scene::new(SIDE, SIDE, 0xFF00_0000);
     let glass = Rect::new(8, 8, 16, 16);
     for (id, rect, content, material) in [
         (
             1,
             Rect::new(0, 0, SIDE, SIDE),
-            Content::Surface(SurfaceId(1)),
+            Content::Surface(sid(1)),
             Material::None,
         ),
         (2, glass, Content::Fill(0), Material::Blur),
     ] {
         scene
             .push(Layer {
-                id: LayerId(id),
+                id: lid(id),
                 rect,
                 content,
                 opacity: 255,
@@ -256,10 +256,50 @@ fn the_planner_plays_the_blur_of_a_glass_layer() {
 
     // Un flou qui sortirait de sa passe : l'image entière est refusée avant
     // tout appel à la carte.
-    scene.damage(LayerId(1), Rect::new(10, 10, 1, 1)).unwrap();
+    scene.damage(lid(1), Rect::new(10, 10, 1, 1)).unwrap();
     let mut frame = scene.frame();
     frame.passes[0].clip = Rect::new(8, 8, 8, 16);
     let before = carte.counters();
     assert_eq!(render(&mut carte, &frame), Err(RenduError::Bounds));
     assert_eq!(carte.counters(), before);
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(0, n)
 }

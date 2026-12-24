@@ -30,7 +30,8 @@ fn open(host: &mut Docile) -> CarteVulkan<&mut Docile> {
 
 fn layer(id: u32, rect: Rect, content: Content, system: bool) -> Layer {
     Layer {
-        id: LayerId(id),
+        // L'identifiant est de la moitié que dit la marque.
+        id: if system { LayerId::system(id) } else { lid(id) },
         rect,
         content,
         opacity: 255,
@@ -55,7 +56,7 @@ fn scene() -> Scene {
         .push(layer(
             2,
             Rect::new(4, 4, 8, 8),
-            Content::Surface(SurfaceId(1)),
+            Content::Surface(sid(1)),
             false,
         ))
         .unwrap();
@@ -86,9 +87,7 @@ fn blend_of(pipeline: &[u8]) -> (u32, u32) {
 fn the_card_opens_and_plays_a_frame_in_a_valid_order() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     carte
         .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
         .unwrap();
@@ -151,9 +150,7 @@ fn the_card_opens_and_plays_a_frame_in_a_valid_order() {
 fn a_system_layer_is_drawn_without_blending_and_keeps_the_screen_opaque() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0x8000_8000; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0x8000_8000; 64]).unwrap();
     carte
         .upload(SurfaceId::system(2), 8, 8, &[0x4000_0040; 64])
         .unwrap();
@@ -190,32 +187,30 @@ fn a_system_layer_is_drawn_without_blending_and_keeps_the_screen_opaque() {
 fn updating_a_zone_copies_only_that_zone_and_keeps_the_image() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     assert_eq!(
-        carte.update(SurfaceId(9), Rect::new(0, 0, 1, 1), &[0]),
+        carte.update(sid(9), Rect::new(0, 0, 1, 1), &[0]),
         Err(CarteError::UnknownSurface)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(6, 0, 3, 1), &[0; 3]),
+        carte.update(sid(1), Rect::new(6, 0, 3, 1), &[0; 3]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(-1, 0, 2, 1), &[0; 2]),
+        carte.update(sid(1), Rect::new(-1, 0, 2, 1), &[0; 2]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(0, 0, 0, 1), &[]),
+        carte.update(sid(1), Rect::new(0, 0, 0, 1), &[]),
         Err(CarteError::Bounds)
     );
     assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(2, 3, 4, 2), &[0; 7]),
+        carte.update(sid(1), Rect::new(2, 3, 4, 2), &[0; 7]),
         Err(CarteError::Size)
     );
     let since = carte.transport().log.len();
     carte
-        .update(SurfaceId(1), Rect::new(2, 3, 4, 2), &[0xFFFF_FFFF; 8])
+        .update(sid(1), Rect::new(2, 3, 4, 2), &[0xFFFF_FFFF; 8])
         .unwrap();
     drop(carte);
     assert!(host.of(VK_COMMAND_TYPE_vkCreateImage_EXT, since).is_empty());
@@ -240,9 +235,7 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
     // Combien d'appels au transport coûte une image ?
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     carte
         .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
         .unwrap();
@@ -255,9 +248,7 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
         // L'hôte juge l'ordre ; l'échec tombe au rang voulu de l'image.
         let mut host = Docile::new();
         let mut carte = open(&mut host);
-        carte
-            .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-            .unwrap();
+        carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
         carte
             .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
             .unwrap();
@@ -316,11 +307,11 @@ fn disarm(carte: &mut CarteVulkan<&mut Docile>) {
 /// ce que coûte la vie ordinaire de la carte.
 fn life(carte: &mut CarteVulkan<&mut Docile>, scene: &Scene) -> Result<(), String> {
     carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .upload(sid(1), 8, 8, &[0xFF00_FF00; 64])
         .map_err(|e| format!("{e:?}"))?;
     render(carte, &scene.frame()).map_err(|e| format!("{e:?}"))?;
     carte
-        .update(SurfaceId(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
+        .update(sid(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
         .map_err(|e| format!("{e:?}"))?;
     render(carte, &scene.frame()).map_err(|e| format!("{e:?}"))?;
     carte.pixels().map_err(|e| format!("{e:?}"))?;
@@ -364,19 +355,16 @@ fn a_command_left_without_answer_loses_the_card_for_good() {
                 render(&mut carte, &scene.frame()),
                 Err(RenduError::Carte(CarteError::Lost))
             );
+            assert_eq!(carte.upload(sid(3), 4, 4, &[0; 16]), Err(CarteError::Lost));
             assert_eq!(
-                carte.upload(SurfaceId(3), 4, 4, &[0; 16]),
-                Err(CarteError::Lost)
-            );
-            assert_eq!(
-                carte.update(SurfaceId(1), Rect::new(0, 0, 1, 1), &[0]),
+                carte.update(sid(1), Rect::new(0, 0, 1, 1), &[0]),
                 Err(CarteError::Lost),
                 "{context}"
             );
             assert_eq!(carte.begin(Rect::new(0, 0, 4, 4), 0), Err(CarteError::Lost));
             assert_eq!(carte.present(), Err(CarteError::Lost));
             carte.abandon();
-            carte.forget(SurfaceId(1));
+            carte.forget(sid(1));
             assert_eq!(carte.pixels().err().map(|e| e.cause), Some(Cause::Lost));
             // La fermeture rend le transport sans rien envoyer : c'est le
             // contexte entier qu'il faut détruire.
@@ -408,7 +396,7 @@ fn a_transport_that_stays_down_costs_one_command_and_no_more() {
 
 #[test]
 fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
-    use opale_vulkan::FENCE_DEADLINE_MICROS;
+    use opale_vulkan::OPERATION_DEADLINE_MICROS;
     let scene = scene();
     // Chaque échange avec l'hôte coûte 300 ms : compter les lectures de la
     // barrière ne suffit pas, c'est l'horloge qui borne.
@@ -430,18 +418,18 @@ fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
         if frozen {
             // Horloge figée : les pauses, comptées, bornent l'attente.
             assert!(
-                waited <= FENCE_DEADLINE_MICROS / 1500 + 1,
+                waited <= OPERATION_DEADLINE_MICROS / 1500 + 1,
                 "{waited} pauses"
             );
         } else {
-            // L'échéance, plus au pire l'échange en cours et les quelques
-            // commandes de l'image avant la soumission.
+            // L'échéance de l'image entière, plus au pire l'échange en
+            // cours.
             assert!(
-                spent >= FENCE_DEADLINE_MICROS,
+                spent >= OPERATION_DEADLINE_MICROS,
                 "{spent} µs : abandon trop tôt"
             );
             assert!(
-                spent <= FENCE_DEADLINE_MICROS + 20 * tick + 1500,
+                spent <= OPERATION_DEADLINE_MICROS + tick + 1500,
                 "pas {tick} : {spent} µs"
             );
         }
@@ -452,10 +440,7 @@ fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
             render(&mut carte, &scene.frame()),
             Err(RenduError::Carte(CarteError::Lost))
         );
-        assert_eq!(
-            carte.upload(SurfaceId(9), 2, 2, &[0; 4]),
-            Err(CarteError::Lost)
-        );
+        assert_eq!(carte.upload(sid(9), 2, 2, &[0; 4]), Err(CarteError::Lost));
         assert_eq!(
             (carte.transport().clock, carte.transport().waits),
             (clock, waits)
@@ -467,14 +452,12 @@ fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
 fn a_surface_forgotten_while_the_card_uses_it_is_destroyed_afterwards() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     let used = carte.used();
     carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
     let couche = Tirage::Couche {
         dst: Rect::new(4, 8, 8, 8),
-        surface: SurfaceId(1),
+        surface: sid(1),
         x: 0,
         y: 0,
         opacity: 255,
@@ -485,8 +468,8 @@ fn a_surface_forgotten_while_the_card_uses_it_is_destroyed_afterwards() {
     // n'existe plus pour personne, mais rien n'est détruit tant que le
     // travail enregistré s'en sert (l'hôte paniquerait).
     let since = carte.transport().log.len();
-    carte.forget(SurfaceId(1));
-    assert_eq!(carte.surface(SurfaceId(1)), None);
+    carte.forget(sid(1));
+    assert_eq!(carte.surface(sid(1)), None);
     assert_eq!(carte.draw(&couche), Err(CarteError::UnknownSurface));
     assert_eq!(
         carte.transport().log.len(),
@@ -518,18 +501,16 @@ fn a_replacement_refused_for_the_budget_keeps_the_old_surface() {
     let mut host = Docile::new();
     let mut carte =
         CarteVulkan::new(&mut host, 32, 32, STAGING, 2 * 4096 + 64 * 1024 + 8192).unwrap();
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     let (used, since) = (carte.used(), carte.transport().log.len());
     // L'hôte annonce pour la nouvelle image plus que ce qui reste, même
     // l'ancienne rendue : le refus ne doit pas avoir déjà détruit l'ancienne.
     carte.transport().image_bytes = 16384;
     assert_eq!(
-        carte.upload(SurfaceId(1), 16, 16, &[0; 256]),
+        carte.upload(sid(1), 16, 16, &[0; 256]),
         Err(CarteError::Budget)
     );
-    assert_eq!(carte.surface(SurfaceId(1)), Some((8, 8)));
+    assert_eq!(carte.surface(sid(1)), Some((8, 8)));
     assert_eq!(carte.used(), used);
     assert!(!carte.lost());
     // L'image sondée est rendue, pas l'ancienne.
@@ -550,7 +531,7 @@ fn a_replacement_refused_for_the_budget_keeps_the_old_surface() {
     carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
     let couche = Tirage::Couche {
         dst: Rect::new(0, 0, 8, 8),
-        surface: SurfaceId(1),
+        surface: sid(1),
         x: 0,
         y: 0,
         opacity: 255,
@@ -561,8 +542,8 @@ fn a_replacement_refused_for_the_budget_keeps_the_old_surface() {
     carte.present().unwrap();
     // Un hôte honnête : le remplacement passe, l'ancienne est rendue.
     carte.transport().image_bytes = 4096;
-    carte.upload(SurfaceId(1), 16, 16, &[0; 256]).unwrap();
-    assert_eq!(carte.surface(SurfaceId(1)), Some((16, 16)));
+    carte.upload(sid(1), 16, 16, &[0; 256]).unwrap();
+    assert_eq!(carte.surface(sid(1)), Some((16, 16)));
     assert_eq!(carte.used(), used);
 }
 
@@ -572,17 +553,15 @@ fn an_upload_that_fails_leaves_no_surface_with_unknown_pixels() {
         let mut host = Docile::new();
         let mut carte = open(&mut host);
         arm(&mut carte, rank);
-        let outcome = carte.upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64]);
+        let outcome = carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]);
         disarm(&mut carte);
         if outcome.is_err() {
             // Pas de surface à moitié faite : la carte ne la connaît pas, et
             // une couche du système qui la montrerait serait noire.
-            assert_eq!(carte.surface(SurfaceId(1)), None, "rang {rank}");
+            assert_eq!(carte.surface(sid(1)), None, "rang {rank}");
         }
-        carte
-            .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-            .unwrap();
-        assert_eq!(carte.surface(SurfaceId(1)), Some((8, 8)));
+        carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
+        assert_eq!(carte.surface(sid(1)), Some((8, 8)));
         carte.close().unwrap();
         // L'image restée sans pixels a été rendue, sa mémoire aussi.
         for (made, destroyed) in [
@@ -624,25 +603,28 @@ fn the_memory_budget_is_judged_before_anything_is_created() {
     let mut host = Docile::new();
     let budget = 2 * 4096 + 64 * 1024 + 4096;
     let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
+    // Sans part du système ici : c'est le budget seul qui est jugé.
+    carte.set_system_reserve(0);
     assert_eq!(carte.used(), 2 * 4096 + 64 * 1024);
-    carte.upload(SurfaceId(1), 8, 8, &[0; 64]).unwrap();
+    carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
     assert_eq!(carte.used(), budget);
     drop(carte);
     let images = host.of(VK_COMMAND_TYPE_vkCreateImage_EXT, 0).len();
     let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
-    carte.upload(SurfaceId(1), 8, 8, &[0; 64]).unwrap();
+    carte.set_system_reserve(0);
+    carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
     // Une seconde surface ne tient plus : refusée avant toute création.
     let since = carte.transport().log.len();
     assert_eq!(
-        carte.upload(SurfaceId(2), 8, 8, &[0; 64]),
+        carte.upload(sid(2), 8, 8, &[0; 64]),
         Err(CarteError::Budget)
     );
     assert_eq!(carte.transport().log.len(), since);
     // Remplacer une surface rend d'abord ce qu'elle tenait ; l'oublier aussi.
-    carte.upload(SurfaceId(1), 4, 4, &[0; 16]).unwrap();
-    carte.forget(SurfaceId(1));
+    carte.upload(sid(1), 4, 4, &[0; 16]).unwrap();
+    carte.forget(sid(1));
     assert_eq!(carte.used(), 2 * 4096 + 64 * 1024);
-    carte.upload(SurfaceId(2), 8, 8, &[0; 64]).unwrap();
+    carte.upload(sid(2), 8, 8, &[0; 64]).unwrap();
     let _ = images;
 }
 
@@ -655,10 +637,10 @@ fn a_host_that_announces_a_huge_image_is_refused_and_the_image_destroyed() {
     let used = carte.used();
     let since = carte.transport().log.len();
     assert_eq!(
-        carte.upload(SurfaceId(1), 8, 8, &[0; 64]),
+        carte.upload(sid(1), 8, 8, &[0; 64]),
         Err(CarteError::Budget)
     );
-    assert_eq!((carte.used(), carte.surface(SurfaceId(1))), (used, None));
+    assert_eq!((carte.used(), carte.surface(sid(1))), (used, None));
     drop(carte);
     assert!(
         host.of(VK_COMMAND_TYPE_vkAllocateMemory_EXT, since)
@@ -688,11 +670,8 @@ fn the_largest_side_is_the_smaller_of_ours_and_the_card_s() {
     host.max_side = 32;
     let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, BUDGET).unwrap();
     assert_eq!(carte.max_side(), 32);
-    assert_eq!(
-        carte.upload(SurfaceId(1), 33, 1, &[0; 33]),
-        Err(CarteError::Size)
-    );
-    carte.upload(SurfaceId(1), 32, 1, &[0; 32]).unwrap();
+    assert_eq!(carte.upload(sid(1), 33, 1, &[0; 33]), Err(CarteError::Size));
+    carte.upload(sid(1), 32, 1, &[0; 32]).unwrap();
     // Une carte qui annonce plus que la borne d'Opale : la borne d'Opale.
     let mut host = Docile::new();
     host.max_side = 1 << 20;
@@ -704,7 +683,7 @@ fn the_largest_side_is_the_smaller_of_ours_and_the_card_s() {
 fn draws_out_of_their_moment_are_refused_without_a_command() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte.upload(SurfaceId(1), 8, 8, &[0; 64]).unwrap();
+    carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
     let since = carte.transport().log.len();
     let aplat = Tirage::Aplat {
         dst: Rect::new(0, 0, 4, 4),
@@ -723,12 +702,9 @@ fn draws_out_of_their_moment_are_refused_without_a_command() {
         carte.begin(Rect::new(0, 0, 8, 8), 0),
         Err(CarteError::Sequence)
     );
+    assert_eq!(carte.upload(sid(2), 1, 1, &[0]), Err(CarteError::Sequence));
     assert_eq!(
-        carte.upload(SurfaceId(2), 1, 1, &[0]),
-        Err(CarteError::Sequence)
-    );
-    assert_eq!(
-        carte.update(SurfaceId(1), Rect::new(0, 0, 1, 1), &[0]),
+        carte.update(sid(1), Rect::new(0, 0, 1, 1), &[0]),
         Err(CarteError::Sequence)
     );
     let out = Tirage::Aplat {
@@ -738,7 +714,7 @@ fn draws_out_of_their_moment_are_refused_without_a_command() {
     assert_eq!(carte.draw(&out), Err(CarteError::Bounds));
     let beyond = Tirage::Couche {
         dst: Rect::new(0, 0, 8, 8),
-        surface: SurfaceId(1),
+        surface: sid(1),
         x: 1,
         y: 0,
         opacity: 255,
@@ -761,9 +737,9 @@ fn layouts(barrier: &[u8]) -> (u32, u32) {
 fn a_surface_given_again_at_the_same_size_keeps_its_image() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte.upload(SurfaceId(1), 8, 8, &[1; 64]).unwrap();
+    carte.upload(sid(1), 8, 8, &[1; 64]).unwrap();
     let (since, used) = (carte.transport().log.len(), carte.used());
-    carte.upload(SurfaceId(1), 8, 8, &[2; 64]).unwrap();
+    carte.upload(sid(1), 8, 8, &[2; 64]).unwrap();
     assert_eq!(carte.used(), used);
     drop(carte);
     assert!(host.of(VK_COMMAND_TYPE_vkCreateImage_EXT, since).is_empty());
@@ -787,13 +763,13 @@ fn a_host_that_announces_less_memory_than_the_pixels_is_refused() {
     carte.transport().image_bytes = 8 * 8 * 4 - 1;
     let since = carte.transport().log.len();
     assert_eq!(
-        carte.upload(SurfaceId(1), 8, 8, &[0; 64]),
+        carte.upload(sid(1), 8, 8, &[0; 64]),
         Err(CarteError::Device)
     );
     assert_eq!(carte.fault().map(|f| f.cause), Some(Cause::Bounds));
-    assert_eq!(carte.surface(SurfaceId(1)), None);
+    assert_eq!(carte.surface(sid(1)), None);
     carte.transport().image_bytes = 4096;
-    carte.upload(SurfaceId(1), 8, 8, &[0; 64]).unwrap();
+    carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
     drop(carte);
     assert_eq!(
         host.of(VK_COMMAND_TYPE_vkAllocateMemory_EXT, since).len(),
@@ -835,16 +811,14 @@ fn last_handle(command: &[u8]) -> u64 {
 fn a_blur_goes_through_the_relay_and_comes_back_to_the_screen() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    carte
-        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-        .unwrap();
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
     let since = carte.transport().log.len();
     let clip = Rect::new(2, 2, 24, 20);
     let dst = Rect::new(4, 8, 16, 8);
     carte.begin(clip, 0xFF00_0000).unwrap();
     let couche = Tirage::Couche {
         dst: Rect::new(4, 8, 8, 8),
-        surface: SurfaceId(1),
+        surface: sid(1),
         x: 0,
         y: 0,
         opacity: 255,
@@ -931,7 +905,7 @@ fn a_frame_with_a_blur_that_fails_anywhere_is_abandoned_and_the_next_one_is_vali
         .push(layer(
             1,
             Rect::new(0, 0, 32, 32),
-            Content::Surface(SurfaceId(1)),
+            Content::Surface(sid(1)),
             false,
         ))
         .unwrap();
@@ -947,9 +921,7 @@ fn a_frame_with_a_blur_that_fails_anywhere_is_abandoned_and_the_next_one_is_vali
     for rank in 0..64 {
         let mut host = Docile::new();
         let mut carte = open(&mut host);
-        carte
-            .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
-            .unwrap();
+        carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
         arm(&mut carte, rank);
         if render(&mut carte, &scene.frame()).is_err() {
             failed += 1;
@@ -1029,8 +1001,8 @@ fn zones_in_a_cross_and_two_glasses_keep_every_pass_synchronized() {
         .unwrap();
     render(&mut carte, &scene.frame()).unwrap();
     scene.done();
-    scene.damage(LayerId(1), Rect::new(4, 8, 12, 4)).unwrap();
-    scene.damage(LayerId(1), Rect::new(8, 4, 4, 12)).unwrap();
+    scene.damage(lid(1), Rect::new(4, 8, 12, 4)).unwrap();
+    scene.damage(lid(1), Rect::new(8, 4, 4, 12)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes.len(), 2, "en croix : deux passes");
     render(&mut carte, &frame).unwrap();
@@ -1045,7 +1017,7 @@ fn zones_in_a_cross_and_two_glasses_keep_every_pass_synchronized() {
         glass.material = Material::Blur;
         scene.push(glass).unwrap();
     }
-    scene.damage(LayerId(1), Rect::new(0, 0, 32, 32)).unwrap();
+    scene.damage(lid(1), Rect::new(0, 0, 32, 32)).unwrap();
     let stats = render(&mut carte, &scene.frame()).unwrap();
     assert_eq!((stats.passes, stats.draws), (1, 5));
     carte.pixels().unwrap();
@@ -1071,10 +1043,10 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
         "{fit} images"
     );
     for id in 0..fit {
-        carte.upload(SurfaceId(id), 8, 8, &[0; 64]).unwrap();
+        carte.upload(sid(id), 8, 8, &[0; 64]).unwrap();
     }
     assert_eq!(
-        carte.upload(SurfaceId(fit), 8, 8, &[0; 64]),
+        carte.upload(sid(fit), 8, 8, &[0; 64]),
         Err(CarteError::Budget)
     );
     assert!(!carte.lost());
@@ -1090,19 +1062,19 @@ fn applications_cannot_exhaust_the_share_of_the_system() {
     // d'atteinte : une application ne reprend que ce qu'une application rend.
     carte.forget(SurfaceId::system(1));
     assert_eq!(
-        carte.upload(SurfaceId(fit), 8, 8, &[0; 64]),
+        carte.upload(sid(fit), 8, 8, &[0; 64]),
         Err(CarteError::Budget)
     );
-    carte.forget(SurfaceId(0));
-    carte.upload(SurfaceId(fit), 8, 8, &[0; 64]).unwrap();
+    carte.forget(sid(0));
+    carte.upload(sid(fit), 8, 8, &[0; 64]).unwrap();
     // Un remplacement par plus grand que ce que l'application rend ne
     // l'entame pas non plus.
     carte.transport().image_bytes = 8192;
     assert_eq!(
-        carte.upload(SurfaceId(fit), 16, 16, &[0; 256]),
+        carte.upload(sid(fit), 16, 16, &[0; 256]),
         Err(CarteError::Budget)
     );
-    assert_eq!(carte.surface(SurfaceId(fit)), Some((8, 8)));
+    assert_eq!(carte.surface(sid(fit)), Some((8, 8)));
     // Tout se tire encore : l'invite du système passe, carte saturée.
     carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
     carte
@@ -1127,11 +1099,11 @@ fn applications_cannot_take_the_surfaces_of_the_system() {
     carte.transport().image_bytes = 64;
     let apps = u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap();
     for id in 0..apps {
-        carte.upload(SurfaceId(id), 1, 1, &[0]).unwrap();
+        carte.upload(sid(id), 1, 1, &[0]).unwrap();
     }
     let since = carte.transport().log.len();
     assert_eq!(
-        carte.upload(SurfaceId(apps), 1, 1, &[0]),
+        carte.upload(sid(apps), 1, 1, &[0]),
         Err(CarteError::TooManySurfaces)
     );
     assert_eq!(
@@ -1146,5 +1118,312 @@ fn applications_cannot_take_the_surfaces_of_the_system() {
         carte.upload(SurfaceId::system(99), 1, 1, &[0]),
         Err(CarteError::TooManySurfaces)
     );
-    carte.upload(SurfaceId(3), 2, 2, &[0; 4]).unwrap();
+    carte.upload(sid(3), 2, 2, &[0; 4]).unwrap();
+}
+
+#[test]
+fn a_device_lost_on_the_host_loses_the_card() {
+    // `VK_ERROR_DEVICE_LOST` n'est pas un refus dont on se remet : le
+    // périphérique de l'hôte n'existe plus. La carte est perdue, comme
+    // après une commande sans réponse, et plus rien ne part.
+    let scene = scene();
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let opened = carte.transport().calls;
+    life(&mut carte, &scene).unwrap();
+    let calls = carte.transport().calls - opened;
+    drop(carte);
+    let mut lost = 0;
+    for rank in 0..calls {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.transport().panne = Panne::Vk(commun::VK_ERROR_DEVICE_LOST);
+        carte.transport().fail_at = Some(rank);
+        let outcome = life(&mut carte, &scene);
+        if carte.transport().failed == 0 {
+            // Plus aucune commande à résultat après ce rang.
+            outcome.unwrap_or_else(|e| panic!("rang {rank} : {e}"));
+            continue;
+        }
+        lost += 1;
+        assert!(outcome.is_err(), "rang {rank}");
+        assert!(
+            carte.lost(),
+            "rang {rank} : périphérique perdu, carte non perdue"
+        );
+        assert_eq!(
+            carte.fault().map(|f| f.cause),
+            Some(Cause::Vk(commun::VK_ERROR_DEVICE_LOST)),
+            "rang {rank}"
+        );
+        assert_eq!(
+            render(&mut carte, &scene.frame()),
+            Err(RenduError::Carte(CarteError::Lost))
+        );
+        carte.abandon();
+        carte.forget(sid(1));
+        carte.close().unwrap();
+        assert_eq!(
+            host.after_timeout, 0,
+            "rang {rank} : commande après la perte"
+        );
+    }
+    assert!(lost > 20, "{lost} rangs");
+}
+
+#[test]
+fn a_slow_host_cannot_stretch_an_operation_beyond_its_deadline() {
+    use opale_vulkan::OPERATION_DEADLINE_MICROS;
+    // Un hôte qui répond à chaque commande, mais lentement, sans jamais
+    // dépasser le délai d'un échange : c'est l'opération entière (image,
+    // téléversement, relecture) qui a une échéance, pas la seule barrière.
+    let scene = scene();
+    for tick in [150_000u64, 400_000, 1_900_000] {
+        for what in ["image", "téléversement", "mise à jour", "relecture"] {
+            let mut host = Docile::new();
+            let mut carte = open(&mut host);
+            carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
+            carte.transport().tick = tick;
+            let start = carte.transport().clock;
+            let failed = match what {
+                "image" => render(&mut carte, &scene.frame()).is_err(),
+                "téléversement" => {
+                    // Assez de téléversements pour dépasser l'échéance s'ils
+                    // n'en avaient pas chacun une : chacun a la sienne.
+                    carte.upload(sid(3), 8, 8, &[0; 64]).is_err()
+                }
+                "mise à jour" => carte
+                    .update(sid(1), Rect::new(0, 0, 8, 8), &[0; 64])
+                    .is_err(),
+                _ => carte.pixels().is_err(),
+            };
+            let spent = carte.transport().clock - start;
+            let context = format!("{what}, pas {tick}");
+            assert!(
+                spent <= OPERATION_DEADLINE_MICROS + tick + 1500,
+                "{context} : {spent} µs"
+            );
+            // Une opération qui coûte plus d'échanges que l'échéance n'en
+            // laisse le temps échoue, et la carte est perdue.
+            if failed {
+                assert!(carte.lost(), "{context}");
+                assert_eq!(
+                    carte.fault().map(|f| f.cause),
+                    Some(Cause::Transport(opale_vulkan::TransportError::Timeout)),
+                    "{context}"
+                );
+                assert_eq!(carte.transport().after_timeout, 0);
+            } else {
+                assert!(!carte.lost(), "{context}");
+            }
+            assert!(failed || tick < 1_900_000, "{context} : aurait dû échouer");
+        }
+    }
+    // Chaque opération a son échéance : un hôte rapide n'est pas puni
+    // d'avoir servi longtemps.
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.transport().tick = 20_000;
+    for round in 0..40 {
+        carte.upload(sid(1), 8, 8, &[round; 64]).unwrap();
+        render(&mut carte, &scene.frame()).unwrap();
+    }
+    assert!(carte.transport().clock > 4 * OPERATION_DEADLINE_MICROS);
+}
+
+#[test]
+fn a_slow_host_cannot_stretch_forgetting_nor_tidying() {
+    // Oublier une surface et remettre la carte en ordre parlent à l'hôte
+    // aussi : même échéance, même perte.
+    let scene = scene();
+    for what in ["oubli", "remise en ordre"] {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
+        if what == "remise en ordre" {
+            // Une image laissée ouverte.
+            let frame = scene.frame();
+            let pass = &frame.passes[0];
+            carte.begin(pass.clip, pass.clear).unwrap();
+            carte.end().unwrap();
+        }
+        // Plus lent que l'échéance dès le premier échange.
+        carte.transport().tick = 2_100_000;
+        if what == "oubli" {
+            carte.forget(sid(1));
+        } else {
+            carte.abandon();
+        }
+        assert!(carte.lost(), "{what}");
+        assert_eq!(carte.transport().after_timeout, 0, "{what}");
+    }
+    // La remise en ordre a son échéance à elle : une image abandonnée tard
+    // ne lui laisse pas qu'un reste.
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let frame = scene.frame();
+    let pass = &frame.passes[0];
+    carte.begin(pass.clip, pass.clear).unwrap();
+    carte.transport().clock += 1_950_000;
+    carte.transport().tick = 100_000;
+    carte.abandon();
+    assert!(!carte.lost());
+    render(&mut carte, &scene.frame()).unwrap();
+}
+
+#[test]
+fn a_slow_host_cannot_stretch_the_closing() {
+    use opale_vulkan::OPERATION_DEADLINE_MICROS;
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.upload(sid(1), 8, 8, &[0xFF00_FF00; 64]).unwrap();
+    carte.transport().tick = 400_000;
+    let start = carte.transport().clock;
+    let fault = carte.close().err().unwrap();
+    assert_eq!(
+        fault.cause,
+        Cause::Transport(opale_vulkan::TransportError::Timeout)
+    );
+    let spent = host.clock - start;
+    assert!(spent <= OPERATION_DEADLINE_MICROS + 400_000, "{spent} µs");
+}
+
+#[test]
+fn a_slow_host_cannot_stretch_the_opening_either() {
+    use opale_vulkan::OPEN_DEADLINE_MICROS;
+    let mut host = Docile::new();
+    host.tick = 500_000;
+    let fault = CarteVulkan::new(&mut host, 32, 32, STAGING, BUDGET)
+        .err()
+        .unwrap();
+    assert_eq!(
+        fault.cause,
+        Cause::Transport(opale_vulkan::TransportError::Timeout)
+    );
+    assert!(
+        host.clock <= OPEN_DEADLINE_MICROS + 500_000,
+        "{} µs",
+        host.clock
+    );
+    assert_eq!(host.after_timeout, 0);
+    // Un hôte honnête ouvre.
+    let mut host = Docile::new();
+    host.tick = 1_000;
+    CarteVulkan::new(&mut host, 32, 32, STAGING, BUDGET).unwrap();
+}
+
+#[test]
+fn a_replacement_the_host_refuses_anywhere_keeps_the_old_surface() {
+    // L'hôte refuse une commande du remplacement, à quelque rang que ce
+    // soit (mémoire, liaison, vue, enregistrement, soumission…) : la surface
+    // d'avant existe toujours, avec son image — une couche du système ne
+    // devient pas noire parce qu'un redessin a échoué.
+    let couche = Tirage::Couche {
+        dst: Rect::new(0, 0, 8, 8),
+        surface: SurfaceId::system(1),
+        x: 0,
+        y: 0,
+        opacity: 255,
+        opaque: true,
+    };
+    let mut refused = 0;
+    for rank in 0..40 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte
+            .upload(SurfaceId::system(1), 8, 8, &[0xFF00_FF00; 64])
+            .unwrap();
+        let used = carte.used();
+        arm(&mut carte, rank);
+        let outcome = carte.upload(SurfaceId::system(1), 16, 16, &[0xFF00_00FF; 256]);
+        let failed = carte.transport().failed == 1;
+        disarm(&mut carte);
+        if failed {
+            refused += 1;
+            assert_eq!(outcome, Err(CarteError::Device), "rang {rank}");
+            assert_eq!(
+                carte.surface(SurfaceId::system(1)),
+                Some((8, 8)),
+                "rang {rank} : l'ancienne surface a disparu"
+            );
+        } else {
+            outcome.unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+            assert_eq!(carte.surface(SurfaceId::system(1)), Some((16, 16)));
+        }
+        // Ce qui reste se tire (l'hôte refuserait une vue détruite), et
+        // rien ne fuit : une seule surface est comptée.
+        carte
+            .begin(Rect::new(0, 0, 32, 32), 0)
+            .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+        carte
+            .draw(&couche)
+            .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+        carte.end().unwrap();
+        carte.present().unwrap();
+        assert_eq!(carte.used(), used, "rang {rank}");
+        carte
+            .close()
+            .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+    }
+    assert!(refused >= 6, "{refused} refus");
+}
+
+#[test]
+fn the_share_of_the_system_exists_without_being_asked_for() {
+    // Personne n'appelle `set_system_reserve` : un huitième de ce que
+    // l'ouverture laisse du budget est gardé au système.
+    let mut host = Docile::new();
+    let bare = open(&mut host).used();
+    let mut host = Docile::new();
+    let budget = bare + 8 * 4096;
+    let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
+    assert_eq!(carte.system_reserve(), 4096);
+    for id in 0..7 {
+        carte.upload(sid(id), 8, 8, &[0; 64]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(sid(7), 8, 8, &[0; 64]),
+        Err(CarteError::Budget)
+    );
+    carte.upload(SurfaceId::system(0), 8, 8, &[0; 64]).unwrap();
+}
+
+std::thread_local! {
+    /// Le registre des essais de ce fil : la seule fabrique des
+    /// identifiants d'application, comme dans le produit.
+    static REGISTRE: std::cell::RefCell<opale_scene::registre::Registre> =
+        std::cell::RefCell::new(opale_scene::registre::Registre::new(
+            opale_scene::registre::Bornes {
+                surfaces: usize::MAX,
+                surfaces_per_client: usize::MAX,
+                layers: usize::MAX,
+                layers_per_client: usize::MAX,
+            },
+        ));
+}
+
+/// La surface `n` du client d'essai 0 : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn sid(n: u32) -> SurfaceId {
+    let client = opale_scene::registre::ClientId(0);
+    REGISTRE.with_borrow_mut(|r| {
+        r.resolve(client, n)
+            .unwrap_or_else(|| r.open(client, n).unwrap())
+    })
+}
+
+/// La couche `n` du client `client` : toujours la même pour un numéro.
+#[allow(dead_code)]
+fn lid_of(client: u32, n: u32) -> LayerId {
+    let client = opale_scene::registre::ClientId(client);
+    REGISTRE.with_borrow_mut(|r| {
+        r.layer(client, n)
+            .unwrap_or_else(|| r.open_layer(client, n).unwrap())
+    })
+}
+
+/// La couche `n` : du client d'essai 0.
+#[allow(dead_code)]
+fn lid(n: u32) -> LayerId {
+    lid_of(0, n)
 }

@@ -59,6 +59,9 @@ impl Shared for Memory {
 }
 
 /// Comment l'hôte fait défaut à l'appel armé.
+/// `VK_ERROR_DEVICE_LOST`.
+pub const VK_ERROR_DEVICE_LOST: i32 = -4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panne {
     /// Délai dépassé, rien n'est exécuté.
@@ -139,6 +142,11 @@ pub struct Docile {
     /// Passes de rendu : (poignée, garde le contenu, dépendance externe
     /// écriture de cible → lecture et écriture de cible).
     passes: Vec<(u64, bool, bool)>,
+    /// La passe ouverte ; la passe de création de chaque tampon d'image et
+    /// de chaque pipeline.
+    pass: u64,
+    framebuffer_pass: Vec<(u64, u64)>,
+    pipeline_pass: Vec<(u64, u64)>,
     /// Images écrites par une passe, et à quels accès une barrière a rendu
     /// ces écritures visibles depuis.
     written: Vec<(u64, u32)>,
@@ -195,6 +203,9 @@ impl Docile {
             waits: 0,
             buffer_extra: 0,
             passes: Vec::new(),
+            pass: 0,
+            framebuffer_pass: Vec::new(),
+            pipeline_pass: Vec::new(),
             written: Vec::new(),
             copied: false,
             in_use: Vec::new(),
@@ -223,6 +234,24 @@ impl Docile {
             .filter(|c| word(c, 0) == kind.cast_unsigned())
             .map(Vec::as_slice)
             .collect()
+    }
+
+    /// Deux passes sont-elles compatibles ? Ici : mêmes dépendances (les
+    /// passes de la carte ne diffèrent par ailleurs que par l'opération de
+    /// chargement et les dispositions, qui sont exceptées).
+    ///
+    /// Non jugé ici : l'ordre lecture par nuanceur → écriture de cible que
+    /// la dépendance exprime ; seule la carte réelle (et les couches de
+    /// validation, quand elles tournent) le voit.
+    fn compatible(&self, a: u64, b: u64) -> bool {
+        let dependency = |pass: u64| {
+            self.passes
+                .iter()
+                .find(|(p, _, _)| *p == pass)
+                .map(|(_, _, d)| *d)
+                .expect("passe de rendu inconnue")
+        };
+        dependency(a) == dependency(b)
     }
 
     /// L'appel armé est-il celui-ci ? Compte à rebours.
@@ -274,6 +303,11 @@ impl Docile {
                     let mut answer = self.clone().receive(command);
                     answer[4..8].copy_from_slice(&error.to_le_bytes());
                     self.refused.push(command.to_vec());
+                    if error == VK_ERROR_DEVICE_LOST {
+                        // Le périphérique est perdu pour de bon : plus
+                        // rien ne doit arriver.
+                        self.timed_out = true;
+                    }
                     #[allow(non_upper_case_globals)]
                     if kind == VK_COMMAND_TYPE_vkEndCommandBuffer_EXT {
                         // Vulkan : un enregistrement qui échoue à se clore
@@ -415,7 +449,19 @@ impl Docile {
             }
             VK_COMMAND_TYPE_vkAllocateCommandBuffers_EXT
             | VK_COMMAND_TYPE_vkAllocateDescriptorSets_EXT
-            | VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT => listed(),
+            | VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT => {
+                if kind == VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT {
+                    // La passe du pipeline (`renderPass` de sa création) ;
+                    // sa poignée ferme la commande.
+                    let pass = wide(584);
+                    assert!(
+                        self.passes.iter().any(|(p, _, _)| *p == pass),
+                        "pipeline créé pour une passe inconnue"
+                    );
+                    self.pipeline_pass.push((wide(command.len() - 8), pass));
+                }
+                listed()
+            }
             VK_COMMAND_TYPE_vkCreateInstance_EXT
             | VK_COMMAND_TYPE_vkCreateDevice_EXT
             | VK_COMMAND_TYPE_vkCreateImage_EXT
@@ -458,6 +504,17 @@ impl Docile {
                 );
                 self.in_pass = true;
                 self.target = wide(44);
+                self.pass = wide(36);
+                // Un tampon d'image ne sert qu'à une passe compatible avec
+                // celle de sa création (spécification Vulkan, « Render
+                // Pass Compatibility » : identiques hors dispositions et
+                // opérations de chargement et de stockage — les
+                // dépendances n'en sont pas exceptées).
+                let made_for = pair(&self.framebuffer_pass, self.target).unwrap();
+                assert!(
+                    self.compatible(made_for, self.pass),
+                    "passe incompatible avec celle du tampon d'image (dépendances)"
+                );
                 // Garder le contenu d'une image qu'une passe a écrite : ces
                 // écritures doivent être visibles à la lecture et à
                 // l'écriture de cible, par une dépendance de la passe ou
@@ -488,6 +545,11 @@ impl Docile {
             }
             VK_COMMAND_TYPE_vkCmdBindPipeline_EXT => {
                 assert!(self.in_pass, "pipeline lié hors d'une passe");
+                let made_for = pair(&self.pipeline_pass, wide(20)).expect("pipeline inconnu");
+                assert!(
+                    self.compatible(made_for, self.pass),
+                    "pipeline lié dans une passe incompatible avec la sienne (dépendances)"
+                );
                 self.bound = None;
                 Vec::new()
             }
@@ -552,6 +614,8 @@ impl Docile {
                     "tampon d'image sur une vue inconnue"
                 );
                 self.attachments.push((wide(command.len() - 8), view));
+                self.framebuffer_pass
+                    .push((wide(command.len() - 8), wide(40)));
                 created()
             }
             VK_COMMAND_TYPE_vkCmdEndRenderPass_EXT => {
