@@ -116,7 +116,9 @@ pub fn plein(session: &mut Session) -> Result<Plein> {
         let full = session.venus.full();
         loop {
             let (head, tail, _) = words(session)?;
-            if SMALL - tail.wrapping_sub(head) < size {
+            // Ce que l'hôte écrit dans `head` n'est pas cru : pas de
+            // soustraction qui déborde.
+            if SMALL.saturating_sub(tail.wrapping_sub(head)) < size {
                 break;
             }
             write(session, &mut seen)?;
@@ -200,16 +202,13 @@ pub fn menteur(session: &mut Session, beyond: bool) -> Result<()> {
     asleep(session)?;
     let layout = *session.venus.ring().layout();
     let (honest, tail, _) = words(session)?;
-    if honest != tail || honest == 0 {
+    let back = honest.checked_sub(4);
+    let (true, Some(back)) = (honest == tail, back) else {
         return Err(format!(
             "état de départ inattendu : head {honest}, tail {tail}"
         ));
-    }
-    let lie = if beyond {
-        tail.wrapping_add(64)
-    } else {
-        honest - 4
     };
+    let lie = if beyond { tail.wrapping_add(64) } else { back };
     session
         .port
         .ring

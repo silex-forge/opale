@@ -1,5 +1,66 @@
 # Journal des versions d'Opale
 
+## 0.7.1 — 2026-12-24 · « Ce que la relecture a trouvé »
+
+Suite de la relecture indépendante de `c2db00d..252b343` (8 constats
+moyens, 10 mineurs, aucun grave) : tout est traité. Ruptures d'interface :
+`CarteError::Lost`, `Cause::Lost`, `Transport::now`, `SceneError::ForeignSurface`
+et `OutOfScreen`, part des couches et des surfaces réservée au système.
+
+- **M1, synchronisation des passes** : la passe qui garde l'image (`LOAD`)
+  déclare sa dépendance `EXTERNAL → 0` (écriture de cible → lecture et
+  écriture) ; sans elle, deux passes sur des zones qui se recouvrent et le
+  retour du flou étaient non définis pour Vulkan. Références de la
+  spécification au README. L'hôte d'essai docile juge désormais la
+  synchronisation (9 essais vus rouges avant le correctif).
+- **M2, M3, M5, carte perdue** : une commande restée sans réponse lisible
+  (délai, réponse refusée, attente de barrière dépassée) perd la carte —
+  plus aucune commande ne part, ni réenregistrement, ni destruction, ni
+  fermeture ; `fault()` garde la cause première, les appels suivants
+  rendent `Lost`. L'attente de la barrière a une échéance à l'horloge du
+  transport (`FENCE_DEADLINE_MICROS`, 2 s) et compte ses pauses. `forget`
+  ne détruit plus une image que le travail en cours emploie : elle est
+  rendue après. Un refus de l'hôte (`VkResult`) reste récupérable.
+- **M4, hôte hostile** : les pannes sont armées sur l'hôte docile à chaque
+  rang — chaque appel de l'ouverture (sans réponse, exécuté ou non ; refus),
+  réponse abîmée à chaque rang de la vie d'une carte.
+- **M6, part du système** : 8 couches sur 64, 8 surfaces de carte sur 64 et
+  une réserve d'octets (`set_system_reserve`) hors d'atteinte des
+  applications ; règle commune aux deux cartes (`opale_rendu::seat`,
+  `room`).
+- **M7** : au plus 8 verres floutés par image (`MAX_BLURS`) ; les suivants
+  sont tirés sans flou ; un verre qui gagne ou perd son flou est refait.
+- **M8, confiance** : surfaces du système dans une moitié réservée des
+  identifiants (`SurfaceId::system`), jamais montrées par une couche
+  d'application ni l'inverse ; registre des surfaces par client
+  (`opale_scene::registre`) ; **bande de confiance**
+  (`Scene::set_trust_band`) où rien d'une application n'est jamais tiré.
+  Conception écrite au README et dans la demande OJ-8 à Jaspe, limites
+  comprises.
+- **Mineurs** : relais compté au dernier contrôle du budget ; barrières de
+  relecture (cible → `TRANSFER_READ`, tampon → `HOST_READ`) ;
+  `vkEndCommandBuffer` refusé clôt l'enregistrement ; ouverture qui échoue
+  documentée ; remplacement refusé pour le budget garde l'ancienne surface ;
+  `Scene::done` ne perd plus un dégât marqué après `frame` ; phrases
+  fausses du README corrigées ; contrat d'ordre de `Shared` écrit ;
+  dimensionnement du budget à 3840 × 2400 dit ; essai creux retiré.
+- **Mesure refaite après les barrières** : sans purge des caches du
+  processeur, 4 séries sur 4 de la composition échouent encore dès la
+  première scène ; les demandes OQ-7 et OB-5 tiennent. Variable
+  `OPALE_SANS_PURGE=1` du banc pour rejouer l'expérience.
+- **Lu en plus** (générateur, source engendré, corps du banc), et corrigé :
+  le triangle du banc bornait son attente par un compte d'essais et
+  relisait sans barrière vers l'hôte ; deux soustractions sur des mots de
+  l'hôte pouvaient déborder ; `composition 0` disait « réussi » ; une
+  réponse annonçant des entrées sans en porter était admise pour qui les
+  attendait, comme un tableau de poignées plus court que demandé (refusés ;
+  `genere.rs` régénéré).
+- **Licences** : `LICENCES-TIERCES.md`, engendré par `outils/licences.sh`
+  depuis `Cargo.lock`, tenu à jour par la porte. Avis d'origine ajouté à
+  `vn_cs.h` du harnais.
+- **Bout en bout hors CI** : pas de mode sans carte ; dit au README, avec
+  la raison.
+
 ## 0.7.0 — 2026-12-24 · « La cadence »
 
 Septième jalon : ne recomposer que ce qui est abîmé, et mesurer ce que

@@ -271,3 +271,41 @@ fn a_fixed_array_has_its_exact_size() {
         );
     }
 }
+
+#[test]
+fn the_host_cannot_announce_entries_and_send_none_to_a_caller_who_asked_for_them() {
+    // Compte annoncé : 2 ; tableau : absent. Admis pour qui n'a demandé que
+    // le compte (premier appel), refusé pour qui attend les entrées : sinon
+    // l'appelant croirait confirmées des entrées que l'hôte n'a pas données.
+    let reply = words(&[
+        VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT.cast_unsigned(),
+        0,
+        1,
+        0,
+        2,
+        0,
+        0,
+    ]);
+    let mut count = 0;
+    assert_eq!(
+        vk_enumerate_physical_devices_reply(&mut Decoder::new(&reply), &mut count, &mut []),
+        Ok(VK_SUCCESS)
+    );
+    let mut devices = [VkPhysicalDevice(2), VkPhysicalDevice(3)];
+    assert_eq!(
+        vk_enumerate_physical_devices_reply(&mut Decoder::new(&reply), &mut count, &mut devices),
+        Err(DecodeError::Count)
+    );
+    // Un tableau sans compte voisin (poignées créées) : toutes, ou refus.
+    let reply = words(&[
+        VK_COMMAND_TYPE_vkAllocateDescriptorSets_EXT.cast_unsigned(),
+        0,
+        0,
+        0,
+    ]);
+    let mut sets = [VkDescriptorSet(7)];
+    assert_eq!(
+        vk_allocate_descriptor_sets_reply(&mut Decoder::new(&reply), &mut sets),
+        Err(DecodeError::Count)
+    );
+}

@@ -3,7 +3,8 @@
 
 use opale_scene::Rect;
 
-/// Un entier d'écran (au plus 8 192) en flottant, exactement.
+/// Un entier d'écran (au plus 16 384, `opale_rendu::MAX_SIDE`) en
+/// flottant, exactement.
 #[must_use]
 pub fn small(value: u32) -> f32 {
     f32::from(u16::try_from(value).unwrap_or(u16::MAX))

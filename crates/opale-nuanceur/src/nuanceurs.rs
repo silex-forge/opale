@@ -129,13 +129,6 @@ pub const FLOU: [u8; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
 /// Nombre de nœuds d'un nuanceur de flou.
 const FLOU_NODES: usize = 96;
 
-/// Les nœuds d'une passe du flou, le long des lignes (`rows`) ou des
-/// colonnes : neuf échantillons de la texture, déroulés, pris au plus proche
-/// à `coordonnée + k × pas` bornée à `[bas, haut]` (les centres des texels
-/// de bord du rectangle : rien n'est lu en dehors), pondérés, sommés, puis
-/// **arrondis au plus proche sur 8 bits dans le nuanceur**. La somme des
-/// poids fois des octets, divisée par 255, n'est jamais à mi-chemin de deux
-/// entiers : l'arrondi ne dépend pas de la carte.
 /// Le nœud de rang `base + offset`.
 // Évaluée à la compilation seulement (constantes ci-dessous) : un rang hors
 // du tableau ou un débordement y arrête la construction, pas le programme.
@@ -150,6 +143,13 @@ const fn at(base: usize, offset: usize) -> Id {
     Id((base + offset) as u8)
 }
 
+/// Les nœuds d'une passe du flou, le long des lignes (`rows`) ou des
+/// colonnes : neuf échantillons de la texture, déroulés, pris au plus proche
+/// à `coordonnée + k × pas` bornée à `[bas, haut]` (les centres des texels
+/// de bord du rectangle : rien n'est lu en dehors), pondérés, sommés, puis
+/// **arrondis au plus proche sur 8 bits dans le nuanceur**. La somme des
+/// poids fois des octets, divisée par 255, n'est jamais à mi-chemin de deux
+/// entiers : l'arrondi ne dépend pas de la carte.
 // Évaluée à la compilation seulement (constantes ci-dessous) : un rang hors
 // du tableau ou un débordement y arrête la construction, pas le programme.
 #[allow(

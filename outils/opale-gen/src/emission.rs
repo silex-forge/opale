@@ -859,6 +859,11 @@ impl Gen<'_> {
                     }
                     let _ = write!(reply_args, ", {ident}: &mut [{rust}]");
                     reply_lines.push(format!("let count = dec.array_size({ident}.len())?;"));
+                    // L'hôte ne donne pas moins d'entrées qu'il n'en
+                    // annonce à qui les attend : avec un compte voisin,
+                    // autant que ce compte (seul qui n'a demandé que le
+                    // compte, tableau vide, n'en reçoit aucune) ; sans
+                    // compte voisin, autant que demandé.
                     if let Some((count, prim)) = self
                         .sibling_count(&len, params, "")
                         .filter(|(c, _)| c.starts_with('*'))
@@ -868,7 +873,11 @@ impl Gen<'_> {
                         } else {
                             format!("u64::from({count})")
                         };
-                        reply_lines.push(format!("if count != 0 && u64::try_from(count) != Ok({wide}) {{ return Err(DecodeError::Count); }}"));
+                        reply_lines.push(format!("if !{ident}.is_empty() && u64::try_from(count) != Ok({wide}) {{ return Err(DecodeError::Count); }}"));
+                    } else {
+                        reply_lines.push(format!(
+                            "if count != {ident}.len() {{ return Err(DecodeError::Count); }}"
+                        ));
                     }
                     let item = match wire {
                         Wire::Struct => "value.decode(dec)?;".to_string(),

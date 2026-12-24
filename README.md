@@ -13,7 +13,11 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.7.0** — sept jalons. Le dernier porte sur la cadence : le
+**État : 0.7.1** — sept jalons, puis les suites d'une relecture
+indépendante (section « Relecture de la 0.7.0 ») : synchronisation des
+passes d'après la spécification, carte perdue après une commande sans
+réponse, part réservée au système, bande de confiance. Le dernier jalon
+porte sur la cadence : le
 planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
 rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
 image sur la carte (section « Cadence »). Le précédent a apporté le premier
@@ -67,7 +71,7 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 | `crates/opale-nuanceur` | nuanceurs : représentation typée et bornée (`Shader`, `Node`), son jugement (`check`), l'émetteur SPIR-V (`spirv::emit`), les nuanceurs du produit et leurs modules commités (`spv/`). Aucune allocation | oui |
 | `crates/opale-scene` | la scène retenue : couches, opacité, zones abîmées ; rend par image une liste de passes et de tirages qui ne sait rien de la carte. `alloc` | oui |
 | `crates/opale-rendu` | le planificateur (`render`) derrière le trait `Carte`, la liste fermée des tirages (`Aplat`, `Couche`), et `FausseCarte`, la carte logicielle de référence. `alloc` | oui |
-| `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, quatre pipelines, budget de mémoire, remise en ordre après un échec | oui (`alloc`) |
+| `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, six pipelines, budget de mémoire, remise en ordre après un refus de l'hôte, carte perdue après une commande sans réponse | oui (`alloc`) |
 | `crates/opale-venus` | transport de Venus : jeu de capacités jugé (`capset`), anneau de commandes en mémoire partagée face à un hôte hostile (`ring`), derrière le trait `Shared`. Aucune allocation, aucun `unsafe` | oui |
 | `outils/opale-banc` | banc de l'hôte : protocole vtest, session Venus, premier triangle. `std` et `libc` ; le seul `unsafe` du dépôt, dans son module `sys` | non |
 | `outils/opale-essai` | scènes au hasard et composition de référence, communes aux essais d'`opale-rendu` et au banc. Hôte, dépendance d'essai | non |
@@ -213,7 +217,10 @@ transition) : on change d'échantillonneur sans toucher aux textures.
 `Scene::frame` rend une passe par zone abîmée — la zone repart du fond, puis
 reçoit les tirages des couches qui la touchent, rognés. Les zones restent
 abîmées jusqu'à `Scene::done`, appelé après un rendu réussi : une image que
-la carte n'a pas pu rendre est redonnée telle quelle. Au repos l'image est
+la carte n'a pas pu rendre est redonnée telle quelle. `done` ne vide que si
+rien n'a été abîmé depuis la dernière image demandée : un dégât marqué
+pendant qu'une image est à la carte n'est pas perdu (l'image suivante
+refait aussi les anciennes zones). Au repos l'image est
 vide et `opale_rendu::render` **n'appelle pas la carte** : aucun rendu,
 aucun réveil.
 
@@ -250,9 +257,55 @@ mélange est alors le même des deux côtés. Le banc l'a vérifié sur la carte
 de la machine (voir « Le banc ») : identique au pixel, tolérance 0.
 
 Bornes : 64 couches, 16 zones abîmées (au-delà, fondues dans leur rectangle
-englobant), 64 surfaces, 16 384 pixels de côté, et un **budget de mémoire de
-carte** (256 Mio par défaut, écran et surfaces compris) : ce qui ne tient
-pas est refusé (`CarteError::Budget`) avant toute allocation.
+englobant), 64 surfaces, 8 verres floutés par image, 16 384 pixels de côté,
+et un **budget de mémoire de carte** (256 Mio par défaut, écran et surfaces
+compris) : ce qui ne tient pas est refusé (`CarteError::Budget`) avant
+toute allocation. Un remplacement refusé garde l'ancienne surface, sur les
+deux cartes.
+
+**La part du système.** Des applications qui saturent leurs bornes ne
+privent pas le système des siennes : sur 64 couches, 8 ne peuvent être
+occupées que par des couches du système (`SYSTEM_LAYERS`) ; sur 64 surfaces
+de carte, 8 que par des surfaces du système (`SYSTEM_SURFACES`) ; et
+`set_system_reserve(octets)` garde aux surfaces du système une part du
+budget que les applications n'entament pas (la part non dépensée reste
+gardée, et se reconstitue quand le système rend une surface). Règle commune
+aux deux cartes (`opale_rendu::seat`, `opale_rendu::room`), essayée carte
+saturée : l'invite du système se téléverse et se tire encore.
+
+### Ce qu'une application ne peut pas faire au système
+
+- **Dessiner dans une couche du système.** Les identifiants de surface ont
+  deux moitiés : `SurfaceId::system(rang)` (à partir de `0x8000_0000`) pour
+  le système, le reste pour les applications. Une couche du système ne
+  montre qu'un aplat ou une surface du système ; une couche d'application
+  jamais une surface du système (`SceneError::ForeignSurface`, à la pose
+  comme au changement de contenu).
+- **Nommer la surface d'une autre.** `opale_scene::registre::Registre`
+  traduit (client, numéro du client) en `SurfaceId` : les identifiants sont
+  attribués par le service, jamais dans la moitié du système, jamais
+  réemployés ; un numéro qu'un client n'a pas ouvert ne désigne rien, quelle
+  que soit la valeur envoyée. Quota par client et borne d'ensemble ; un
+  client qui part rend tout.
+- **Imiter l'invite de phrase secrète sans que cela se voie.** Une
+  application peut dessiner ce qu'elle veut *chez elle* — aucune règle de
+  composition ne l'empêche, et Opale ne juge pas des pixels. Le système
+  tient donc un **indicateur de confiance** : `Scene::set_trust_band(lignes)`
+  réserve le haut de l'écran, où **rien d'une application n'est jamais
+  tiré** — ni couche, même plein écran, ni verre dépoli (qui ne lit ni
+  n'écrit la bande). Seuls le fond et les couches du système s'y voient ; le
+  bureau y allume sa marque quand, et seulement quand, une invite du
+  système a le clavier. L'imitation peut copier l'invite, pas allumer la
+  marque. La composition de référence du banc recalcule la bande à part, et
+  la campagne au hasard la fait varier.
+
+Limites, dites : la bande ne protège que qui la regarde (c'est une affaire
+d'ergonomie, demandée à Jaspe : OJ-8) ; une séquence de touches réservée au
+système serait plus forte et reste à décider ; la marque elle-même et le
+routage du clavier sont au bureau, pas à Opale ; le nombre de verres n'est
+borné que pour l'image entière (8), pas par client : une application qui en
+pose huit prive les autres du leur tant que le quota par client demandé à
+Jaspe (OJ-9) n'existe pas.
 
 Preuve : sur 300 scènes au hasard de 60 pas chacune (`outils/opale-essai` :
 couches posées, déplacées, retirées, passées devant, opacité et contenu
@@ -324,8 +377,13 @@ exactement ce que la référence lit.
 - Au repos, l'image est vide et la carte n'est pas appelée.
 - Une passe par zone abîmée. Deux zones dont le rectangle englobant ne
   coûte **pas plus de pixels** qu'elles deux sont fondues, jusqu'à point
-  fixe : des zones qui se recouvrent ne sont pas recomposées deux fois,
-  des zones éloignées restent deux petites passes (jamais leur englobant).
+  fixe : des zones éloignées restent deux petites passes (jamais leur
+  englobant), une zone contenue dans une autre disparaît. Deux zones qui se
+  recouvrent **en partie** (en croix, par exemple) restent deux passes si
+  leur englobant coûterait plus : leur intersection est alors recomposée
+  deux fois, à l'identique — c'est le prix choisi, et c'est pourquoi une
+  passe qui garde l'image déclare sa dépendance envers la précédente (voir
+  « La carte Vulkan »).
   Au-delà de 16 zones retenues, elles sont fondues dans leur englobant.
 - Dans une passe, rien n'est tiré de ce que recouvre entièrement un aplat
   opaque (alpha 255, opacité 255) placé plus haut, ni le flou de cet aplat
@@ -407,26 +465,84 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
   rendu sur sa zone ; son fond est un quadrilatère sans mélange, opaque quoi
   que dise la scène.
 - **Tirages** : un quadrilatère de quatre sommets (`sommet-quad`), rectangle
-  et rectangle de texture dans le bloc de constantes poussées. Quatre
+  et rectangle de texture dans le bloc de constantes poussées. Six
   pipelines : fond (sans mélange), `Aplat` et `Couche` (« source
-  par-dessus », prémultiplié), et `Couche` d'une **couche du système** :
-  sans mélange, masque d'écriture rouge-vert-bleu, l'alpha de l'écran reste
-  opaque.
+  par-dessus », prémultiplié), `Couche` d'une **couche du système** (sans
+  mélange, masque d'écriture rouge-vert-bleu, l'alpha de l'écran reste
+  opaque), et les deux passes du flou.
 - **Surfaces** : une image par surface, téléversée par un tampon de
   transfert projeté ; `update` ne copie que la zone donnée et garde le reste
   de l'image ; l'échantillonneur est au plus proche. Une surface n'est connue
   qu'une fois ses pixels sur la carte : un téléversement qui échoue ne laisse
   pas une surface au contenu quelconque.
-- **Budget** : les octets de carte (écran, tampon de transfert, surfaces)
-  sont comptés comme l'hôte les annonce et bornés ; ce qui ne tient pas est
-  refusé avant d'être alloué, et un hôte qui annonce moins que les pixels
-  est refusé aussi. Le plus grand côté est celui d'Opale (16 384) ou celui
-  de la carte s'il est plus petit.
-- **Échec** : la carte tient l'état de l'hôte (enregistrement, passe,
-  travail soumis) d'après ses seules réponses. Après une erreur, rien ne
-  commence avant que `abandon` ait remis l'hôte en ordre — elle s'y remet
-  d'elle-même au prochain appel — et ce qu'une création arrêtée en route a
-  laissé est détruit.
+- **Budget** : les octets de carte (écran, relais du flou, tampon de
+  transfert, surfaces) sont comptés comme l'hôte les annonce et bornés ; ce
+  qui ne tient pas est refusé avant d'être alloué, et un hôte qui annonce
+  moins que les pixels est refusé aussi. Le relais compte au dernier
+  contrôle de l'ouverture (un tampon de transfert annoncé plus grand que
+  demandé ne fait plus dépasser le budget). Le plus grand côté est celui
+  d'Opale (16 384) ou celui de la carte s'il est plus petit. Un
+  remplacement de surface sonde d'abord la nouvelle image : refusé pour le
+  budget, il garde l'ancienne.
+- **Dimensionner le budget sur l'écran.** Écran, relais et tampon de
+  transfert coûtent chacun largeur × hauteur × 4 octets. À 3840 × 2400 :
+  3 × 36 864 000 = 110,6 Mo ; d'un budget de 256 Mio (268,4 Mo) il reste
+  157,8 Mo, soit **quatre** surfaces plein écran — la cinquième fenêtre
+  maximisée est refusée. Le budget par défaut convient jusqu'à 1920 × 1200
+  environ ; au-delà il doit être choisi d'après l'écran. Une surface plus
+  grande que le tampon de transfert est refusée (`Size`) : il n'y a pas de
+  téléversement par bandes ; et un téléversement recopie d'abord toute la
+  surface sur le tas (une copie de plus, bornée par le tampon).
+- **Synchronisation, d'après la spécification** (relue le 2026-12-24,
+  docs.vulkan.org) :
+  - une passe qui **garde** l'image (`LOAD`) lit ce qu'une passe précédente
+    a écrit, sans changement de disposition entre les deux : il n'y a donc
+    pas de dépendance implicite (chapitre « Render Pass », « Render Pass
+    Creation », `VkSubpassDependency` : la dépendance implicite depuis
+    `VK_SUBPASS_EXTERNAL` n'existe que s'il y a une transition automatique
+    depuis `initialLayout`). La passe déclare donc `EXTERNAL → 0`,
+    `COLOR_ATTACHMENT_OUTPUT` des deux côtés, écriture → lecture et
+    écriture (« Render Pass Load Operations » : `LOAD` est un accès
+    `COLOR_ATTACHMENT_READ` à l'étage `COLOR_ATTACHMENT_OUTPUT`). Cela
+    couvre deux passes sur des zones qui se recouvrent, et le retour du
+    flou dans l'écran ;
+  - la relecture pose une barrière de l'écriture de cible vers
+    `TRANSFER_READ` avant la copie, et `TRANSFER_WRITE → HOST_READ` sur le
+    tampon après : lever une barrière de file (`VkFence`) ne rend pas les
+    écritures visibles à l'hôte (chapitre « Synchronization and Cache
+    Control », « Fences », note ; « Access Types » : `HOST_READ` à l'étage
+    `HOST`).
+  Sans ces déclarations le comportement n'était pas défini, même si la
+  carte du banc rendait juste.
+- **Refus de l'hôte** (un `VkResult` d'échec) : l'hôte a répondu, son état
+  est connu. La carte tient cet état (enregistrement, passe, travail
+  soumis) d'après ses seules réponses ; rien ne commence avant que
+  `abandon` ait remis l'hôte en ordre — elle s'y remet d'elle-même au
+  prochain appel — et ce qu'une création arrêtée en route a laissé est
+  détruit. Un `vkEndCommandBuffer` refusé clôt l'enregistrement (le tampon
+  est invalide, on ne le clôt pas deux fois).
+- **Carte perdue** (`CarteError::Lost`, `CarteVulkan::lost`) : une commande
+  restée **sans réponse lisible** — délai dépassé, réponse refusée par son
+  décodeur, attente de la barrière dépassée — laisse l'état de l'hôte
+  inconnu : la commande a pu être exécutée, le travail soumis tourne
+  peut-être encore. Plus **aucune** commande ne part alors, jamais : ni
+  réenregistrement d'un tampon peut-être en cours, ni destruction, ni
+  fermeture. `fault()` garde la cause première (un délai dépassé reste un
+  `Timeout`, distinct de `Lost`, que rendent les appels suivants). Le
+  porteur détruit le contexte entier et en rouvre un.
+- **Attente de la barrière** : une seule échéance pour toute l'attente,
+  `FENCE_DEADLINE_MICROS` (2 s), à l'horloge du transport
+  (`Transport::now`) ; les pauses sont comptées aussi, pour qu'une horloge
+  figée ne rende pas l'attente sans fin. Au pire : l'échéance, plus
+  l'échange en cours (lui-même borné par le transport, 60 s dans le banc).
+  Dépassée, la carte est perdue.
+- **Oubli d'une surface** : `forget` ne détruit jamais une image dont le
+  travail enregistré ou soumis se sert encore. La surface cesse d'exister
+  tout de suite pour l'appelant ; son image est rendue — et son budget avec
+  — une fois ce travail fini.
+- **Une ouverture qui échoue ne nettoie pas** : ce qui était déjà créé chez
+  l'hôte n'est pas détruit. Le porteur détruit le contexte entier avant de
+  réessayer ; rouvrir sur la même session ferait fuir ces objets.
 - **Hôte hostile** : chaque réponse passe par les décodeurs engendrés ;
   comptes, tailles et attentes sont bornés.
 
@@ -442,13 +558,27 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
 Essais sans carte (joués par l'intégration continue) : un hôte d'essai
 **docile** répond ce qu'un hôte Venus répondrait (réponses de référence
 d'`opale-vk`) et juge l'ordre des commandes comme Vulkan le demande ; la
-carte y est éprouvée image entière, puis avec un échec du transport à
-**chaque** rang d'appel d'une image et d'un téléversement. Un hôte qui répond
-du bruit, et un transport qui casse à chaque rang de l'ouverture, ne donnent
-jamais de panique. L'hôte docile refuse aussi un tirage qui lirait l'image
-qu'il écrit, ou une image écrite par une passe sans barrière depuis. Ces
-essais jugent ce que la carte **demande** ; ce
-qu'elle **dessine** est jugé par le banc, sur une vraie carte.
+carte y est éprouvée image entière, puis avec trois pannes armées à
+**chaque** rang d'appel :
+
+- l'hôte **refuse** (`VkResult` d'échec) : la carte s'en remet, l'image
+  suivante est valide, rien ne fuit ;
+- la commande reste **sans réponse**, exécutée ou non (les deux cas) : la
+  carte est perdue, et l'hôte d'essai vérifie qu'il ne reçoit plus rien ;
+- la réponse est **abîmée** de quelques octets (trois graines par rang, sur
+  toute la vie d'une carte : ouverture, téléversements, images à flou,
+  relecture, fermeture) : jamais de panique, jamais de commande hors de son
+  moment.
+
+Pour l'ouverture, chacun de ses appels échoue une fois et rend la cause du
+transport (l'essai compte autant de pannes que d'appels) : aucun ne s'arrête
+plus à la première réponse. L'hôte docile refuse aussi un tirage qui lirait
+l'image qu'il écrit, une passe qui garde une image écrite sans dépendance
+déclarée, une copie vers le tampon sans barrière, une soumission après une
+copie sans barrière vers la lecture par l'hôte, et la destruction d'une
+image dont le travail en cours se sert. Ces essais jugent ce que la carte
+**demande** ; ce qu'elle **dessine** est jugé par le banc, sur une vraie
+carte.
 
 ## Le banc : la carte de la machine, à travers Venus
 
@@ -496,7 +626,13 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   à la main : en laissant le flou lire un texel au-delà de son rectangle,
   la première scène échoue à son 18e pas. À la 0.7.0, l'occultation
   retire les tirages cachés : la même campagne joue 11 062 tirages
-  translucides et 5 073 flous, toujours à écart 0. Les scènes portent des couches translucides, des
+  translucides et 5 073 flous, toujours à écart 0. À la 0.7.1 la campagne
+  change (bande de confiance au hasard, surfaces du système, au plus huit
+  verres floutés, tentatives de surface étrangère) : 300 scènes, 8 683 pas
+  sans rien à rendre, les mêmes 41 747 700 pixels relus, 10 390 tirages
+  translucides, 4 664 flous (2 358 355 pixels floutés), environ 672 000
+  commandes Venus en 70 s, écart 0. Les scènes portent des couches
+  translucides, des
   surfaces non prémultipliées, absentes ou trop petites, des mises à jour
   par zone, des couches du système, des écrans jusqu'à 160 pixels ;
 - **l'arrondi du nuanceur est ce qui rend l'identité possible** : sans lui
@@ -506,7 +642,7 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   n'est nécessaire sur cette carte ;
 - `sommet-quad` et `fragment-couche`, textures, échantillonneur au plus
   proche, jeux de descripteurs, téléversements entiers et par zone, les
-  quatre pipelines : joués sur une vraie carte, et justes au pixel ;
+  six pipelines : joués sur une vraie carte, et justes au pixel ;
 - le triangle : 65 536 pixels identiques à la référence (fond `ff336699`,
   8 192 pixels `ffff8000`) ; aucun centre de pixel n'est sur une arête et
   les couleurs sont exactes sur 8 bits (deux essais le vérifient) ;
@@ -528,6 +664,15 @@ Vulkan de l'hôte fait de même pour ses propres projections. Sur Silex, la
 projection d'une mémoire de carte devra être sans cache, ou chassée de même :
 c'est écrit dans les demandes à Quartz et à Basalte.
 
+**Une seconde cause possible, écartée par la mesure (0.7.1).** Jusqu'à la
+0.7.0 la relecture se faisait sans la barrière de mémoire
+`TRANSFER_WRITE → HOST_READ` que la spécification exige : cela aurait pu
+expliquer les mêmes relectures fausses. La barrière ajoutée, l'expérience a
+été refaite avec la purge des caches coupée (`OPALE_SANS_PURGE=1`) : **4
+séries sur 4 échouent dès la première scène** (pixel périmé au pas 29, 3, 6
+et 3) ; purge rétablie, écart 0. La barrière manquait, mais elle n'était pas
+la cause : le constat tient, et les demandes aussi.
+
 ### Cadence : la durée d'une image
 
 `opale-banc cadence` joue un bureau de 1280 × 800 (fond, une fenêtre
@@ -539,13 +684,16 @@ pixel. Mesure du 2026-12-24, carte « Intel(R) Graphics (ARL) » :
 
 | Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile | Min. – max. |
 |---|---|---|---|---|---|
-| le pointeur bouge | 399 | 27 | 2,27 ms | 3,15 ms | 1,89 – 5,43 ms |
-| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 4,56 ms | 6,85 ms | 2,76 – 9,70 ms |
-| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 3,51 ms | 4,38 ms | 2,43 – 7,05 ms |
+| le pointeur bouge | 399 | 27 | 1,93 ms | 2,06 ms | 1,88 – 3,58 ms |
+| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 3,92 ms | 5,55 ms | 3,87 – 7,15 ms |
+| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 2,68 ms | 3,64 ms | 1,99 – 5,34 ms |
 
-**Charge de la machine pendant la mesure** : charge moyenne 12,9 (1 min),
-11,1 (5 min), 5,3 (15 min) sur une machine de travail occupée par d'autres
-tâches ; le banc lui-même était borné à trois cœurs. Ces durées sont donc
+Mesure de la 0.7.1, barrières de relecture et dépendance de passe en place
+(le nombre de commandes par image n'a pas changé : la dépendance est dans
+la passe, les barrières dans la seule relecture). **Charge de la machine
+pendant la mesure** : charge moyenne 9,9 (1 min), 9,6 (5 min), 9,0 (15 min)
+sur une machine de travail occupée par d'autres tâches ; le banc lui-même
+était borné à trois cœurs. Ces durées sont donc
 pessimistes et bruitées ; ce sont des mesures, pas des seuils, et la porte
 n'en juge aucune.
 
@@ -553,12 +701,13 @@ Ce qu'elles disent, honnêtement :
 
 - les médianes et les 95es centiles tiennent dans les 20 ms d'une image à
   50 par seconde (décision provisoire Q5), sur ce banc, sous cette charge ;
-  **pas tous les maximums** : une seconde mesure le même jour (charge
-  moyenne 8,7 à 9,4, jouée à la suite des 300 scènes) a donné pour l'écran
-  entier une médiane de 7,62 ms, un 95e centile de 15,24 ms et un maximum
-  de 20,29 ms, les deux autres régimes restant à 1,96 et 4,03 ms de
-  médiane. La dispersion d'une mesure à l'autre est donc du simple au
-  double sur le rendu complet ; rien n'est garanti sur le pire cas ;
+  **pas tous les maximums, d'une mesure à l'autre** : à la 0.7.0 (charge
+  moyenne 8,7 à 12,9) deux mesures du même jour avaient donné pour l'écran
+  entier des médianes de 3,51 et 7,62 ms, et pour la seconde un 95e centile
+  de 15,24 ms et un maximum de 20,29 ms ; à la 0.7.1, une mesure jouée
+  pendant que la machine compilait autre chose a vu une image du régime
+  « pointeur » à 19,60 ms (médiane 1,97 ms). La dispersion tient à la
+  machine, pas au rendu ; rien n'est garanti sur le pire cas ;
 - **la durée ne suit pas le nombre de pixels** : recomposer 399 pixels ou
   1 024 000 coûte du même ordre. Sur ce banc l'image est dominée par les
   allers-retours du transport (chaque commande à réponse est attendue ;
@@ -602,17 +751,23 @@ relecture.
   docile qui juge l'ordre de ses commandes. Ce que la carte dessine, et
   l'anneau face à un vrai hôte, ne sont protégés d'une régression que par
   `./check.sh --carte`, lancé à la main sur la machine de travail avant
-  chaque version. Un hôte à rendu logiciel dans la CI n'a pas été retenu :
-  la machine de travail n'a pas de pilote Vulkan logiciel pour éprouver une
-  telle configuration, et une CI non éprouvée ne prouverait rien.
+  chaque version. **Il n'y a pas de mode sans carte du banc**, et c'est
+  dit plutôt que simulé : la machine de travail n'a que les pilotes Vulkan
+  de sa carte (aucun pilote logiciel installé, et en installer un demande
+  des droits que ce travail n'a pas) ; un mode « rendu logiciel » ne
+  pourrait donc être éprouvé nulle part avant d'être confié à la CI, et
+  une CI non éprouvée ne prouverait rien. Le banc refuse d'ailleurs de
+  dire « réussi » sur une carte non matérielle (« NON PROUVÉ »), sur zéro
+  scène, ou sur un nombre de scènes illisible.
 
 Tout ce qui vient du serveur est jugé : numéro et longueur de chaque
 réponse vtest, capset d'au plus 1 Kio, un descripteur et un seul par
 mémoire (les autres sont fermés), taille du fichier vérifiée avant sa
 projection, réponses Venus copiées hors de la mémoire partagée avant d'être
 décodées, comptes annoncés bornés, mémoire de carte bornée par un budget,
-attentes bornées (10 s par lecture vtest, 60 s par commande, 30 s pour la
-barrière). Les lectures et écritures de mémoire partagée sont volatiles. Le
+attentes bornées (10 s par lecture vtest, 60 s par commande ; pour la
+barrière, une échéance à l'horloge : 2 s dans la carte, 30 s dans le
+triangle du banc, plus au pire l'échange en cours). Les lectures et écritures de mémoire partagée sont volatiles. Le
 seul `unsafe` du dépôt est dans `outils/opale-banc/src/sys.rs`. Limite
 dite : un serveur qui rétrécirait un fichier déjà projeté tuerait l'outil
 (SIGBUS) ; sur Silex la mémoire partagée vient du noyau.
@@ -643,6 +798,42 @@ traités à la 0.5.0. Où chacun est traité :
 | m12, vecteurs non régénérables | harnais et script dans le dépôt |
 | m13, `Mapping::read` | lectures et écritures volatiles |
 
+## Relecture de la 0.7.0
+
+Une relecture indépendante de `c2db00d..252b343` a rendu huit constats
+moyens et dix mineurs, aucun grave ; la 0.7.1 les traite tous.
+
+| Constat | Suite |
+|---|---|
+| M1, aucune dépendance entre passes qui gardent la même image | `VkSubpassDependency` `EXTERNAL → 0` sur la passe `LOAD`, références de la spécification ci-dessus ; l'hôte docile refuse une passe sans elle (9 essais vus rouges) |
+| M2, délai dépassé et état cru | carte perdue : plus aucune commande, jamais ; pannes « sans réponse » armées à chaque rang, exécutées ou non |
+| M3, attente de barrière non bornée | échéance à l'horloge du transport (2 s) et pauses comptées ; essais à horloge qui avance, lente, figée |
+| M4, hôte hostile arrêté à la première réponse | pannes armées sur l'hôte docile à chaque appel de l'ouverture et de la vie d'une carte |
+| M5, `forget` détruit une texture en usage | image mise de côté, rendue après le travail ; l'hôte docile refuse la destruction d'une image en usage |
+| M6, système privé de ses couches ou de ses pixels | 8 couches, 8 surfaces et une réserve d'octets hors d'atteinte des applications |
+| M7, flous non bornés | 8 verres floutés par image, les suivants tirés sans flou |
+| M8, imitation, propriété des surfaces | surfaces du système à part, registre par client, bande de confiance ; limites dites |
+| 1, relais oublié au dernier contrôle | compté ; essai du tampon annoncé plus grand |
+| 2, relecture sans barrières | barrières ajoutées, puis mesure refaite : le constat des relectures fausses demeure sans purge des caches (voir « Le banc ») |
+| 3, `vkEndCommandBuffer` refusé | clôt l'enregistrement |
+| 4, ouverture qui échoue | dit dans la documentation de `new` et ici |
+| 5, remplacement refusé après destruction | la nouvelle image est sondée avant de retirer l'ancienne |
+| 6, `Scene::done` efface tout | ne vide que si rien n'a été abîmé depuis `frame` |
+| 7, phrases fausses | zones en croix, six pipelines, 16 384, documentation du flou à sa place |
+| 8, contrat de `Shared` | ordre écrit : octets avant `tail`, `tail` avant la lecture de `status`, cohérence séquentielle |
+| 9, écran 3840 × 2400 | arithmétique du budget et limites du téléversement dites ci-dessus |
+| 10, essai creux | retiré ; la cause gardée est jugée face à l'hôte docile |
+| ancien M8, bout en bout hors CI | pas de mode sans carte ; dit, avec la raison |
+
+Ce que la relecture n'avait pas lu, lu depuis (générateur, source engendré,
+corps du banc) : quatre défauts trouvés et corrigés — le triangle du banc
+attendait sa barrière par un compte d'essais et relisait sans barrière vers
+l'hôte ; deux soustractions du banc sur des mots écrits par l'hôte pouvaient
+déborder ; `composition 0` disait « réussi » sans un pixel comparé ; et une
+réponse qui annonce N entrées sans en porter aucune était admise même pour
+qui les attendait (refusée désormais, comme un tableau de poignées plus
+court que demandé).
+
 ## Vérifier
 
 ```
@@ -650,7 +841,9 @@ traités à la 0.5.0. Où chacun est traité :
 ./check.sh --carte    # en plus : le banc, sur la carte de l'hôte
 ```
 
-Sommes des fichiers tiers, format, dépendances (rien de tiers dans le
+Sommes des fichiers tiers, liste des licences tierces à jour
+(`LICENCES-TIERCES.md`, engendrée par `outils/licences.sh`), format,
+dépendances (rien de tiers dans le
 produit, pas de `build.rs`), en-têtes (`no_std`, `forbid(unsafe_code)`),
 clippy `-D warnings`, construction pour `x86_64-unknown-none`, essais,
 documentation. Sur une machine partagée, lancer dans un cgroup à mémoire

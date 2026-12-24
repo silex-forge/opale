@@ -65,6 +65,12 @@ pub trait Transport {
     /// Patiente environ ce nombre de microsecondes (entre deux lectures
     /// d'une barrière).
     fn wait(&mut self, micros: u32);
+
+    /// L'horloge du transport, en microsecondes depuis un instant
+    /// quelconque. Elle borne les attentes de la carte ; une horloge figée
+    /// ou qui recule ne les rend pas infinies (les pauses sont comptées
+    /// aussi).
+    fn now(&mut self) -> u64;
 }
 
 impl<T: Transport> Transport for &mut T {
@@ -83,6 +89,9 @@ impl<T: Transport> Transport for &mut T {
     }
     fn wait(&mut self, micros: u32) {
         (**self).wait(micros);
+    }
+    fn now(&mut self) -> u64 {
+        (**self).now()
     }
 }
 
@@ -105,6 +114,9 @@ pub enum Cause {
     Unsupported,
     /// Le budget de mémoire de carte ne suffit pas.
     Budget,
+    /// La carte est perdue depuis une erreur précédente (celle que garde
+    /// [`CarteVulkan::fault`]) : la commande n'est pas partie.
+    Lost,
 }
 
 /// Une erreur de la carte : l'étape, et la cause.
@@ -125,16 +137,24 @@ const COMMAND_MAX: usize = 16 * 1024;
 /// Plus grande réponse lue.
 const REPLY_MAX: usize = 4096;
 /// Lectures de la barrière avant de renoncer, et attente entre deux.
-const FENCE_TRIES: u32 = 20_000;
+/// Échéance de l'attente de la carte après une soumission, en
+/// microsecondes, à l'horloge du transport. Au-delà, la carte est perdue.
+pub const FENCE_DEADLINE_MICROS: u64 = 2_000_000;
+
 const FENCE_WAIT_MICROS: u32 = 1500;
 /// `VK_COMMAND_GENERATE_REPLY_BIT_EXT`.
 const GENERATE_REPLY: u32 = 1;
 const FORMAT: VkFormat = VK_FORMAT_B8G8R8A8_UNORM;
 const QUEUE_FAMILY_IGNORED: u32 = u32::MAX;
+/// `VK_SUBPASS_EXTERNAL`.
+const SUBPASS_EXTERNAL: u32 = u32::MAX;
 
 /// Le lien avec l'hôte : encode, soumet, décode.
 struct Lien<T: Transport> {
     transport: T,
+    /// Une commande est restée sans réponse lisible : ce que l'hôte a
+    /// exécuté n'est plus connu. Plus rien ne part.
+    lost: bool,
 }
 
 type Encode<'f> = &'f dyn Fn(&mut Encoder<'_>, u32) -> Result<(), EncodeError>;
@@ -152,11 +172,26 @@ impl<T: Transport> Lien<T> {
 
     /// Une commande sans réponse, mise en file.
     fn run(&mut self, what: &'static str, command: Encode<'_>) -> Result<(), Erreur> {
+        self.alive(what)?;
         let bytes = Self::encode(what, 0, command)?;
-        self.transport.run(&bytes).map_err(|e| Erreur {
-            what,
-            cause: Cause::Transport(e),
+        self.transport.run(&bytes).map_err(|e| {
+            self.lost = true;
+            Erreur {
+                what,
+                cause: Cause::Transport(e),
+            }
         })
+    }
+
+    /// Refuse d'envoyer quoi que ce soit à une carte perdue.
+    fn alive(&self, what: &'static str) -> Result<(), Erreur> {
+        if self.lost {
+            return Err(Erreur {
+                what,
+                cause: Cause::Lost,
+            });
+        }
+        Ok(())
     }
 
     /// Une commande à réponse.
@@ -166,17 +201,24 @@ impl<T: Transport> Lien<T> {
         command: Encode<'_>,
         reply: impl FnOnce(&mut Decoder<'_>) -> Result<R, DecodeError>,
     ) -> Result<R, Erreur> {
+        self.alive(what)?;
         let bytes = Self::encode(what, GENERATE_REPLY, command)?;
         let mut answer = vec![0u8; REPLY_MAX];
-        self.transport
-            .call(&bytes, &mut answer)
-            .map_err(|e| Erreur {
+        // Sans réponse dans le délai, ou avec une réponse illisible, on ne
+        // sait pas ce que l'hôte a exécuté : la carte est perdue.
+        if let Err(e) = self.transport.call(&bytes, &mut answer) {
+            self.lost = true;
+            return Err(Erreur {
                 what,
                 cause: Cause::Transport(e),
-            })?;
-        reply(&mut Decoder::new(&answer)).map_err(|e| Erreur {
-            what,
-            cause: Cause::Decode(e),
+            });
+        }
+        reply(&mut Decoder::new(&answer)).map_err(|e| {
+            self.lost = true;
+            Erreur {
+                what,
+                cause: Cause::Decode(e),
+            }
         })
     }
 
@@ -203,6 +245,8 @@ struct Texture {
     height: u32,
     /// Octets de carte que l'hôte a annoncés pour elle.
     bytes: u64,
+    /// Surface du système : comptée sur sa réserve.
+    system: bool,
     image: VkImage,
     memory: VkDeviceMemory,
     view: VkImageView,
@@ -315,6 +359,9 @@ pub struct CarteVulkan<T: Transport> {
     max_side: u32,
     budget: u64,
     used: u64,
+    /// La part du budget gardée au système, et ce qu'il en tient.
+    reserve: u64,
+    system_used: u64,
 }
 
 fn bounds(what: &'static str) -> Erreur {
@@ -380,6 +427,15 @@ fn area(rect: Rect) -> VkRect2D {
     }
 }
 
+/// Une image créée, encore sans mémoire, et ce que l'hôte demande pour
+/// elle (jugé).
+#[derive(Clone, Copy)]
+struct Sonde {
+    image: VkImage,
+    bytes: u64,
+    kind: u32,
+}
+
 /// Ce qu'il faut pour créer une image et sa mémoire.
 struct Atelier<'a, T: Transport> {
     lien: &'a mut Lien<T>,
@@ -400,22 +456,40 @@ impl<T: Transport> Atelier<'_, T> {
         usage: u32,
         room: u64,
     ) -> Result<(VkImage, VkDeviceMemory, VkImageView, u64), Erreur> {
+        let probe = self.probe(width, height, usage, room)?;
+        let (memory, view) = self.back(probe)?;
+        Ok((probe.image, memory, view, probe.bytes))
+    }
+
+    /// Crée l'image seule et juge ce que l'hôte demande pour elle, avant
+    /// toute mémoire : un refus de budget ne coûte que cette image vide.
+    fn probe(&mut self, width: u32, height: u32, usage: u32, room: u64) -> Result<Sonde, Erreur> {
         let mut created = Vec::new();
-        let outcome = self.build(width, height, usage, room, &mut created);
+        let outcome = self.sound(width, height, usage, room, &mut created);
         if outcome.is_err() {
             self.garbage.append(&mut created);
         }
         outcome
     }
 
-    fn build(
+    /// Donne à l'image sondée sa mémoire et sa vue.
+    fn back(&mut self, probe: Sonde) -> Result<(VkDeviceMemory, VkImageView), Erreur> {
+        let mut created = alloc::vec![Objet::Image(probe.image)];
+        let outcome = self.endow(probe, &mut created);
+        if outcome.is_err() {
+            self.garbage.append(&mut created);
+        }
+        outcome
+    }
+
+    fn sound(
         &mut self,
         width: u32,
         height: u32,
         usage: u32,
         room: u64,
         created: &mut Vec<Objet>,
-    ) -> Result<(VkImage, VkDeviceMemory, VkImageView, u64), Erreur> {
+    ) -> Result<Sonde, Erreur> {
         let device = self.device;
         let image = VkImage(self.lien.transport.id());
         let info = VkImageCreateInfo {
@@ -477,11 +551,25 @@ impl<T: Transport> Atelier<'_, T> {
             });
         }
         let kind = kind.ok_or(unsupported("mémoire d'image"))?;
+        Ok(Sonde {
+            image,
+            bytes: needs.size,
+            kind,
+        })
+    }
+
+    fn endow(
+        &mut self,
+        probe: Sonde,
+        created: &mut Vec<Objet>,
+    ) -> Result<(VkDeviceMemory, VkImageView), Erreur> {
+        let device = self.device;
+        let image = probe.image;
         let memory = VkDeviceMemory(self.lien.transport.id());
         let info = VkMemoryAllocateInfo {
             p_next: None,
-            allocation_size: needs.size,
-            memory_type_index: kind,
+            allocation_size: probe.bytes,
+            memory_type_index: probe.kind,
         };
         let mut made = memory;
         self.lien.done(
@@ -509,7 +597,7 @@ impl<T: Transport> Atelier<'_, T> {
             &|e, f| vk_create_image_view(e, f, device, &info, &view),
             |d| vk_create_image_view_reply(d, &mut made),
         )?;
-        Ok((image, memory, view, needs.size))
+        Ok((memory, view))
     }
 }
 
@@ -521,6 +609,16 @@ impl<T: Transport> CarteVulkan<T> {
     /// `budget` borne les octets de carte tenus (écran, tampon de transfert,
     /// surfaces), comptés comme l'hôte les annonce : ce qui ne tient pas est
     /// refusé avant d'être alloué.
+    ///
+    /// # Une ouverture qui échoue ne nettoie pas
+    ///
+    /// Si l'ouverture échoue en route, ce qui était déjà créé chez l'hôte
+    /// (instance, périphérique, mémoires, images) **n'est pas détruit** :
+    /// le transport est consommé et l'état de l'hôte n'est plus suivi. Le
+    /// porteur doit détruire le **contexte entier** (la session Venus)
+    /// avant de réessayer ; rouvrir une carte sur la même session ferait
+    /// fuir ces objets chez l'hôte à chaque tentative. Même règle pour une
+    /// carte perdue ([`CarteVulkan::lost`]).
     #[allow(clippy::too_many_lines)]
     pub fn new(
         transport: T,
@@ -549,7 +647,10 @@ impl<T: Transport> CarteVulkan<T> {
                 cause: Cause::Budget,
             });
         }
-        let mut lien = Lien { transport };
+        let mut lien = Lien {
+            transport,
+            lost: false,
+        };
 
         // --- Instance et carte.
         let mut version = 0u32;
@@ -762,11 +863,33 @@ impl<T: Transport> CarteVulkan<T> {
                 p_color_attachments: &colors,
                 ..Default::default()
             }];
+            // La passe qui garde lit ce que d'autres passes ont écrit dans
+            // la même image (zones qui se recouvrent, retour du flou, image
+            // précédente). Garder est un accès `COLOR_ATTACHMENT_READ` à
+            // l'étape `COLOR_ATTACHMENT_OUTPUT` (spécification Vulkan,
+            // « Render Pass Load Operations ») ; la dépendance externe
+            // implicite n'existe que s'il y a une transition de disposition
+            // (« Render Pass Creation », `VkSubpassDependency`), et il n'y
+            // en a pas de `GENERAL` à `GENERAL` : elle est donc écrite ici.
+            // La passe qui efface part d'`UNDEFINED` : rien à lire.
+            let dependencies = [VkSubpassDependency {
+                src_subpass: SUBPASS_EXTERNAL,
+                dst_subpass: 0,
+                src_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                dst_stage_mask: VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                src_access_mask: VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dst_access_mask: VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                dependency_flags: 0,
+            }];
+            let keeps = load_op == VK_ATTACHMENT_LOAD_OP_LOAD;
             let info = VkRenderPassCreateInfo {
                 attachment_count: 1,
                 p_attachments: &attachments,
                 subpass_count: 1,
                 p_subpasses: &subpasses,
+                dependency_count: u32::from(keeps),
+                p_dependencies: if keeps { &dependencies } else { &[] },
                 ..Default::default()
             };
             let target = *pass;
@@ -1193,7 +1316,11 @@ impl<T: Transport> CarteVulkan<T> {
             return Err(bounds("vkGetBufferMemoryRequirements"));
         }
         let staging_held = needs.size;
-        if screen_bytes.saturating_add(staging_held) > budget {
+        if screen_bytes
+            .saturating_add(relay_bytes)
+            .saturating_add(staging_held)
+            > budget
+        {
             return Err(Erreur {
                 what: "tampon de transfert",
                 cause: Cause::Budget,
@@ -1307,6 +1434,8 @@ impl<T: Transport> CarteVulkan<T> {
             used: screen_bytes
                 .saturating_add(relay_bytes)
                 .saturating_add(staging_held),
+            reserve: 0,
+            system_used: 0,
         };
 
         // --- L'écran et le relais naissent noirs et transparents, en
@@ -1330,6 +1459,17 @@ impl<T: Transport> CarteVulkan<T> {
         }
         carte.submit()?;
         Ok(carte)
+    }
+
+    /// La carte est-elle perdue ([`CarteError::Lost`]) ?
+    pub fn lost(&self) -> bool {
+        self.lien.lost
+    }
+
+    /// Réserve aux surfaces du système une part du budget, que les
+    /// surfaces d'applications ne peuvent pas entamer.
+    pub fn set_system_reserve(&mut self, bytes: u64) {
+        self.reserve = bytes;
     }
 
     /// Le transport, pour qui veut le regarder (compteurs, diagnostic).
@@ -1389,12 +1529,7 @@ impl<T: Transport> CarteVulkan<T> {
     /// Finit l'enregistrement, le soumet, et attend la carte.
     fn submit(&mut self) -> Result<(), Erreur> {
         let (commands, queue, fence) = (self.commands, self.queue, self.fence);
-        self.lien.done(
-            "vkEndCommandBuffer",
-            &|e, f| vk_end_command_buffer(e, f, commands),
-            vk_end_command_buffer_reply,
-        )?;
-        self.recording = false;
+        self.stop_recording()?;
         let buffers = [commands];
         let submits = [VkSubmitInfo {
             command_buffer_count: 1,
@@ -1407,13 +1542,19 @@ impl<T: Transport> CarteVulkan<T> {
             vk_queue_submit_reply,
         )?;
         self.pending = true;
-        self.finish()
+        self.finish()?;
+        self.settle()
     }
 
     /// Attend la carte, bornée, puis remet la barrière.
     fn finish(&mut self) -> Result<(), Erreur> {
         let (device, fence) = (self.device, self.fence);
-        let mut tries = 0u32;
+        // Une échéance unique pour toute l'attente, à l'horloge du
+        // transport ; les pauses sont comptées aussi, pour qu'une horloge
+        // figée ou qui recule ne rende pas l'attente sans fin. Au pire
+        // l'attente dure l'échéance plus l'échange en cours.
+        let start = self.lien.transport.now();
+        let mut paused = 0u64;
         loop {
             let status = self.lien.call(
                 "vkGetFenceStatus",
@@ -1430,14 +1571,18 @@ impl<T: Transport> CarteVulkan<T> {
                     });
                 }
             }
-            tries = tries.saturating_add(1);
-            if tries > FENCE_TRIES {
+            let spent = self.lien.transport.now().saturating_sub(start);
+            if spent >= FENCE_DEADLINE_MICROS || paused >= FENCE_DEADLINE_MICROS {
+                // Le travail soumis tourne peut-être encore : la carte est
+                // perdue, rien ne sera réenregistré ni détruit.
+                self.lien.lost = true;
                 return Err(Erreur {
                     what: "attente de la carte",
                     cause: Cause::Transport(TransportError::Timeout),
                 });
             }
             self.lien.transport.wait(FENCE_WAIT_MICROS);
+            paused = paused.saturating_add(u64::from(FENCE_WAIT_MICROS));
         }
         self.lien.done(
             "vkResetFences",
@@ -1460,23 +1605,60 @@ impl<T: Transport> CarteVulkan<T> {
             self.pass = None;
         }
         if self.recording {
-            self.lien.done(
-                "vkEndCommandBuffer",
-                &|e, f| vk_end_command_buffer(e, f, commands),
-                vk_end_command_buffer_reply,
-            )?;
-            self.recording = false;
+            self.stop_recording()?;
         }
         if self.pending {
             self.finish()?;
         }
         self.bound = None;
-        self.sweep()
+        self.sweep()?;
+        self.settle()
+    }
+
+    /// Clôt l'enregistrement. Dès que l'hôte a répondu, succès ou refus,
+    /// le tampon n'est plus en enregistrement (un refus le laisse
+    /// invalide) : le clore une seconde fois serait une faute.
+    fn stop_recording(&mut self) -> Result<(), Erreur> {
+        let commands = self.commands;
+        let ended = self.lien.done(
+            "vkEndCommandBuffer",
+            &|e, f| vk_end_command_buffer(e, f, commands),
+            vk_end_command_buffer_reply,
+        );
+        if !self.lien.lost {
+            self.recording = false;
+        }
+        ended
+    }
+
+    /// Rend les textures mises de côté : celles qu'on a oubliées pendant
+    /// que la carte s'en servait, celles dont le téléversement a échoué.
+    /// À n'appeler qu'une fois l'hôte en ordre et le travail soumis fini.
+    fn settle(&mut self) -> Result<(), Erreur> {
+        while let Some(texture) = self.limbo.pop() {
+            // Une destruction ne peut échouer que par le transport : la
+            // carte est alors perdue, et le reste n'a plus à partir.
+            self.release(&texture)?;
+        }
+        Ok(())
+    }
+
+    /// Retire une texture : tout de suite si rien n'est en cours, sinon
+    /// quand le travail enregistré ou soumis, qui peut la lire, sera fini.
+    fn retire(&mut self, texture: Texture) -> Result<(), Erreur> {
+        if self.broken || self.pending || self.recording {
+            self.limbo.push(texture);
+            return Ok(());
+        }
+        self.release(&texture)
     }
 
     /// Avant de commencer quoi que ce soit : si un échec a laissé l'hôte en
     /// désordre, s'y remettre ; sinon refuser.
     fn ready(&mut self) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         if self.broken {
             self.abandon();
         }
@@ -1529,16 +1711,41 @@ impl<T: Transport> CarteVulkan<T> {
             what: "relecture pendant une image, ou carte en désordre",
             cause: Cause::Bounds,
         };
+        if self.lien.lost {
+            return Err(Erreur {
+                what: "relecture",
+                cause: Cause::Lost,
+            });
+        }
         self.ready().map_err(|_| refused)?;
         if self.recording {
             return Err(refused);
         }
-        self.read_back().inspect_err(|_| self.broken = true)
+        self.read_back().inspect_err(|error| {
+            self.broken = true;
+            if error.cause != Cause::Lost {
+                self.fault = Some(*error);
+            }
+        })
     }
 
     fn read_back(&mut self) -> Result<Vec<u32>, Erreur> {
         let (commands, screen, staging) = (self.commands, self.screen, self.staging);
         self.record()?;
+        // Ce que les passes ont écrit dans l'écran devient lisible à la
+        // copie.
+        self.barrier(
+            screen,
+            (
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT,
+            ),
+            (VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL),
+            (
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+            ),
+        )?;
         let regions = [VkBufferImageCopy {
             image_subresource: COLOR_LAYERS,
             image_extent: VkExtent3D {
@@ -1558,6 +1765,35 @@ impl<T: Transport> CarteVulkan<T> {
                 staging,
                 1,
                 &regions,
+            )
+        })?;
+        // La barrière levée ne suffit pas : elle ne rend pas les écritures
+        // de la carte visibles à l'hôte (spécification Vulkan, « Fences »,
+        // note). Une barrière de mémoire vers la lecture par l'hôte le
+        // fait.
+        let barriers = [VkBufferMemoryBarrier {
+            src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+            dst_access_mask: VK_ACCESS_HOST_READ_BIT,
+            src_queue_family_index: QUEUE_FAMILY_IGNORED,
+            dst_queue_family_index: QUEUE_FAMILY_IGNORED,
+            buffer: staging,
+            offset: 0,
+            size: u64::MAX,
+        }];
+        self.lien.run("vkCmdPipelineBarrier", &|e, f| {
+            vk_cmd_pipeline_barrier(
+                e,
+                f,
+                commands,
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                0,
+                &[],
+                1,
+                &barriers,
+                0,
+                &[],
             )
         })?;
         self.submit()?;
@@ -1621,6 +1857,11 @@ impl<T: Transport> CarteVulkan<T> {
     /// compris, et rend le transport.
     pub fn close(mut self) -> Result<T, Erreur> {
         let device = self.device;
+        // Une carte perdue ne reçoit plus rien : c'est le contexte entier
+        // que le porteur doit détruire.
+        if self.lien.lost {
+            return Ok(self.lien.transport);
+        }
         self.tidy()?;
         let textures: Vec<Texture> = core::mem::take(&mut self.textures)
             .into_values()
@@ -1695,6 +1936,10 @@ impl<T: Transport> CarteVulkan<T> {
 
     /// Garde l'erreur détaillée et rend celle du trait.
     fn device_error(&mut self, error: Erreur) -> CarteError {
+        // La cause première d'une perte est gardée.
+        if error.cause == Cause::Lost {
+            return CarteError::Lost;
+        }
         self.fault = Some(error);
         if error.cause == Cause::Budget {
             return CarteError::Budget;
@@ -1838,26 +2083,38 @@ impl<T: Transport> CarteVulkan<T> {
 
     /// Une image pour cette surface, son jeu de descripteurs écrit ; `set`
     /// est celui d'une texture qu'elle remplace.
-    fn texture(
-        &mut self,
-        width: u32,
-        height: u32,
-        set: Option<VkDescriptorSet>,
-    ) -> Result<Texture, Erreur> {
+    /// Les octets que cette surface peut prendre, ce qu'elle tient déjà
+    /// (`credit`) compté comme rendu.
+    fn room(&self, id: SurfaceId, credit: u64) -> u64 {
+        let system = if id.is_system() { credit } else { 0 };
+        opale_rendu::room(
+            id,
+            self.budget,
+            self.used.saturating_sub(credit),
+            self.system_used.saturating_sub(system),
+            self.reserve,
+        )
+    }
+
+    /// Une texture neuve pour cette surface. Si la surface en a déjà une,
+    /// elle n'est retirée qu'une fois la nouvelle image sondée et admise au
+    /// budget (l'ancienne comptée comme rendue) : un remplacement refusé
+    /// pour le budget garde l'ancienne surface.
+    fn texture(&mut self, id: u32, width: u32, height: u32) -> Result<Texture, Erreur> {
         let device = self.device;
         let usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        let room = self.budget.saturating_sub(self.used);
-        let made = Atelier {
+        let credit = self.textures.get(&id).map_or(0, |t| t.bytes);
+        let room = self.room(SurfaceId(id), credit);
+        let probed = Atelier {
             lien: &mut self.lien,
             device,
             memory: &self.memory,
             garbage: &mut self.garbage,
         }
-        .image(width, height, usage, room);
-        let (image, memory, view, bytes) = match made {
-            Ok(made) => made,
+        .probe(width, height, usage, room);
+        let probe = match probed {
+            Ok(probe) => probe,
             Err(error) => {
-                self.free_sets.extend(set);
                 // Un refus de budget laisse l'hôte en ordre : l'image
                 // refusée est rendue tout de suite.
                 if error.cause == Cause::Budget {
@@ -1866,8 +2123,26 @@ impl<T: Transport> CarteVulkan<T> {
                 return Err(error);
             }
         };
+        if let Some(old) = self.textures.remove(&id)
+            && let Err(error) = self.retire(old)
+        {
+            self.garbage.push(Objet::Image(probe.image));
+            return Err(error);
+        }
+        let (memory, view) = Atelier {
+            lien: &mut self.lien,
+            device,
+            memory: &self.memory,
+            garbage: &mut self.garbage,
+        }
+        .back(probe)?;
+        let (image, bytes) = (probe.image, probe.bytes);
         self.used = self.used.saturating_add(bytes);
-        let set = match set.or_else(|| self.free_sets.pop()) {
+        let system = SurfaceId(id).is_system();
+        if system {
+            self.system_used = self.system_used.saturating_add(bytes);
+        }
+        let set = match self.free_sets.pop() {
             Some(set) => set,
             None => VkDescriptorSet(self.lien.transport.id()),
         };
@@ -1875,6 +2150,7 @@ impl<T: Transport> CarteVulkan<T> {
             width,
             height,
             bytes,
+            system,
             image,
             memory,
             view,
@@ -1934,6 +2210,9 @@ impl<T: Transport> CarteVulkan<T> {
     /// descripteurs à la réserve.
     fn release(&mut self, texture: &Texture) -> Result<(), Erreur> {
         self.used = self.used.saturating_sub(texture.bytes);
+        if texture.system {
+            self.system_used = self.system_used.saturating_sub(texture.bytes);
+        }
         if self.sets.contains(&texture.set) {
             self.free_sets.push(texture.set);
         }
@@ -2024,14 +2303,7 @@ impl<T: Transport> CarteVulkan<T> {
             // qu'elle portait.
             return self.copy(image, whole, true);
         }
-        let mut set = None;
-        if let Some(old) = self.textures.remove(&id.0) {
-            self.used = self.used.saturating_sub(old.bytes);
-            set = Some(old.set);
-            self.destroy_texture(&old)
-                .inspect_err(|_| self.free_sets.push(old.set))?;
-        }
-        let texture = self.texture(width, height, set)?;
+        let texture = self.texture(id.0, width, height)?;
         // Une surface n'est connue qu'une fois ses pixels sur la carte : si
         // la copie échoue, l'image est rendue une fois l'hôte remis en
         // ordre.
@@ -2056,6 +2328,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         height: u32,
         pixels: &[u32],
     ) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         let count = u64::from(width).saturating_mul(u64::from(height));
         let bytes = count.saturating_mul(4);
         let sized = width != 0 && height != 0 && width <= self.max_side && height <= self.max_side;
@@ -2073,22 +2348,30 @@ impl<T: Transport> Carte for CarteVulkan<T> {
             .textures
             .get(&id.0)
             .map(|t| (t.width, t.height, t.bytes));
-        if old.is_none() && self.textures.len() >= MAX_SURFACES {
-            return Err(CarteError::TooManySurfaces);
+        if old.is_none() {
+            let apps = self
+                .textures
+                .keys()
+                .filter(|k| !SurfaceId(**k).is_system())
+                .count();
+            opale_rendu::seat(id, apps, self.textures.len())?;
         }
         // Une surface de même taille garde son image ; sinon le budget est
-        // jugé avant toute commande, l'ancienne image rendue d'abord.
-        if old.is_none_or(|(w, h, _)| (w, h) != (width, height)) {
-            let freed = old.map_or(0, |(_, _, held)| held);
-            if self.used.saturating_sub(freed).saturating_add(bytes) > self.budget {
-                return Err(CarteError::Budget);
-            }
+        // jugé avant toute commande, l'ancienne image comptée comme rendue
+        // et la réserve du système tenue hors d'atteinte des applications.
+        if old.is_none_or(|(w, h, _)| (w, h) != (width, height))
+            && bytes > self.room(id, old.map_or(0, |(_, _, held)| held))
+        {
+            return Err(CarteError::Budget);
         }
         self.upload_inner(id, width, height, pixels)
             .map_err(|e| self.device_error(e))
     }
 
     fn update(&mut self, id: SurfaceId, rect: Rect, pixels: &[u32]) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         let texture = self.textures.get(&id.0).ok_or(CarteError::UnknownSurface)?;
         if rect.is_empty() || !Rect::new(0, 0, texture.width, texture.height).contains(&rect) {
             return Err(CarteError::Bounds);
@@ -2110,10 +2393,15 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn forget(&mut self, id: SurfaceId) {
-        if let Some(texture) = self.textures.remove(&id.0)
-            && let Err(error) = self.release(&texture)
-        {
-            self.fault = Some(error);
+        let Some(texture) = self.textures.remove(&id.0) else {
+            return;
+        };
+        // Perdue, la carte ne reçoit plus rien : le contexte sera détruit.
+        if self.lien.lost {
+            return;
+        }
+        if let Err(error) = self.retire(texture) {
+            self.device_error(error);
         }
     }
 
@@ -2122,6 +2410,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn begin(&mut self, clip: Rect, clear: u32) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         if self.pass.is_some() {
             return Err(CarteError::Sequence);
         }
@@ -2144,6 +2435,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn draw(&mut self, tirage: &Tirage) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         let Some(clip) = self.pass else {
             return Err(CarteError::Sequence);
         };
@@ -2200,6 +2494,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn end(&mut self) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         if self.pass.is_none() {
             return Err(CarteError::Sequence);
         }
@@ -2210,6 +2507,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn present(&mut self) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
         if self.pass.is_some() || !self.recording {
             return Err(CarteError::Sequence);
         }
@@ -2220,20 +2520,16 @@ impl<T: Transport> Carte for CarteVulkan<T> {
     }
 
     fn abandon(&mut self) {
+        if self.lien.lost {
+            return;
+        }
         match self.tidy() {
-            Ok(()) => {
-                self.broken = false;
-                // L'hôte est en ordre : les images restées sans pixels sont
-                // rendues.
-                for texture in core::mem::take(&mut self.limbo) {
-                    if let Err(error) = self.release(&texture) {
-                        self.fault = Some(error);
-                    }
-                }
-            }
+            Ok(()) => self.broken = false,
             Err(error) => {
                 self.broken = true;
-                self.fault = Some(error);
+                if error.cause != Cause::Lost {
+                    self.fault = Some(error);
+                }
             }
         }
     }

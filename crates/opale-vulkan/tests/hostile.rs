@@ -1,6 +1,8 @@
 //! La carte Vulkan face à un transport qui échoue ou à un hôte qui répond
 //! n'importe quoi : toujours une erreur, jamais de panique ni d'attente sans
-//! fin. (Le rendu lui-même se juge sur la vraie carte, par le banc.)
+//! fin. Les pannes sont armées sur l'hôte docile (`commun`), à chaque rang
+//! de l'ouverture et de la vie d'une carte, pour que chacune soit vraiment
+//! atteinte. (Le rendu lui-même se juge sur la vraie carte, par le banc.)
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -13,6 +15,9 @@ use opale_rendu::{Carte, CarteError, Tirage};
 use opale_scene::{Rect, SurfaceId};
 use opale_venus::ring::Shared;
 use opale_vulkan::{CarteVulkan, Cause, Transport, TransportError};
+
+mod commun;
+use commun::{Docile, Panne};
 
 /// Une mémoire d'essai.
 struct Memory(Vec<u8>);
@@ -38,8 +43,6 @@ impl Shared for Memory {
 
 /// Ce que l'hôte d'essai répond.
 enum Host {
-    /// Le transport échoue au N-ième appel (compté depuis 0).
-    FailsAt(u32, TransportError),
     /// Des octets au hasard.
     Noise(u64),
     /// Toujours le même octet.
@@ -63,12 +66,8 @@ impl Fake {
         }
     }
     fn tick(&mut self) -> Result<(), TransportError> {
-        let rank = self.calls;
         self.calls += 1;
-        match self.host {
-            Host::FailsAt(at, error) if rank >= at => Err(error),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -101,7 +100,6 @@ impl Transport for Fake {
                 }
             }
             Host::Constant(value) => reply.fill(*value),
-            Host::FailsAt(..) => reply.fill(0),
         }
         Ok(())
     }
@@ -113,38 +111,166 @@ impl Transport for Fake {
         self.waits += 1;
         assert!(self.waits < 1_000_000, "attente sans fin");
     }
-}
-
-#[test]
-fn a_transport_that_fails_stops_the_card_with_its_cause() {
-    // À quelque appel que le transport échoue pendant l'ouverture, la carte
-    // rend cette cause.
-    for at in 0..40 {
-        for error in [
-            TransportError::Refused,
-            TransportError::Hostile,
-            TransportError::Timeout,
-        ] {
-            let fault =
-                CarteVulkan::new(Fake::new(Host::FailsAt(at, error)), 16, 16, 4096, 1 << 20)
-                    .err()
-                    .expect("ouverture refusée");
-            // Avant l'échec du transport, l'hôte d'essai répond des zéros :
-            // l'ouverture peut aussi s'arrêter sur une réponse refusée.
-            assert!(
-                matches!(fault.cause, Cause::Transport(e) if e == error)
-                    || matches!(
-                        fault.cause,
-                        Cause::Decode(_) | Cause::Bounds | Cause::Unsupported | Cause::Vk(_)
-                    ),
-                "appel {at} : {fault:?}"
-            );
-        }
+    fn now(&mut self) -> u64 {
+        0
     }
 }
 
+/// La vie ordinaire d'une carte, de l'ouverture à la fermeture ; s'arrête
+/// à la première erreur.
+fn life(host: &mut Docile) -> Result<(), String> {
+    let text = |e: CarteError| format!("{e:?}");
+    let mut carte =
+        CarteVulkan::new(host, 32, 32, 64 * 1024, 16 << 20).map_err(|e| format!("{e:?}"))?;
+    carte
+        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .map_err(text)?;
+    for round in 0..2 {
+        carte
+            .begin(Rect::new(2, 2, 24, 24), 0xFF10_2030)
+            .map_err(text)?;
+        carte
+            .draw(&Tirage::Aplat {
+                dst: Rect::new(4, 4, 8, 8),
+                color: 0x8000_0040,
+            })
+            .map_err(text)?;
+        let couche = Tirage::Couche {
+            dst: Rect::new(6, 6, 8, 8),
+            surface: SurfaceId(1),
+            x: 0,
+            y: 0,
+            opacity: 200,
+            opaque: false,
+        };
+        carte.draw(&couche).map_err(text)?;
+        carte
+            .draw(&Tirage::Flou {
+                dst: Rect::new(4, 4, 16, 16),
+            })
+            .map_err(text)?;
+        carte.end().map_err(text)?;
+        carte.present().map_err(text)?;
+        if round == 0 {
+            carte
+                .update(SurfaceId(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
+                .map_err(text)?;
+            carte
+                .upload(SurfaceId(1), 16, 16, &[0xFF00_FF00; 256])
+                .map_err(text)?;
+        }
+    }
+    carte.pixels().map_err(|e| format!("{e:?}"))?;
+    carte.forget(SurfaceId(1));
+    carte.close().map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
 #[test]
-fn a_host_that_answers_anything_is_refused_without_panic() {
+fn every_call_of_the_opening_fails_once_and_gives_the_cause_of_the_transport() {
+    // Combien d'appels coûte une ouverture ?
+    let mut host = Docile::new();
+    drop(CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20).unwrap());
+    let calls = host.calls;
+    assert!(calls > 60, "{calls} appels");
+    // Chacun échoue une fois, sans réponse (exécuté ou non) : l'ouverture
+    // rend la cause du transport, l'étape, et plus rien ne part.
+    for panne in [Panne::Avant, Panne::Apres] {
+        let mut failures = 0;
+        for rank in 0..calls {
+            let mut host = Docile::new();
+            host.panne = panne;
+            host.fail_at = Some(rank);
+            let fault = CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20)
+                .err()
+                .unwrap_or_else(|| panic!("{panne:?}, rang {rank} : ouverture réussie"));
+            assert_eq!(
+                fault.cause,
+                Cause::Transport(TransportError::Timeout),
+                "{panne:?}, rang {rank} : {fault:?}"
+            );
+            assert!(!fault.what.is_empty());
+            assert_eq!(
+                (host.failed, host.after_timeout),
+                (1, 0),
+                "{panne:?}, rang {rank}"
+            );
+            failures += host.failed;
+        }
+        assert_eq!(failures, calls, "autant de pannes que d'appels");
+        // Au-delà du dernier appel, la panne n'arrive pas : l'ouverture passe.
+        let mut host = Docile::new();
+        host.panne = panne;
+        host.fail_at = Some(calls);
+        assert!(CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20).is_ok());
+    }
+    // La première étape de l'ouverture porte son nom, pour le diagnostic.
+    let mut host = Docile::new();
+    host.fail_at = Some(0);
+    let fault = CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20)
+        .err()
+        .unwrap();
+    assert_eq!(fault.what, "vkEnumerateInstanceVersion");
+}
+
+#[test]
+fn every_refusal_of_the_host_during_the_opening_is_reported_as_such() {
+    let mut host = Docile::new();
+    drop(CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20).unwrap());
+    let calls = host.calls;
+    let mut refused = 0;
+    for rank in 0..calls {
+        let mut host = Docile::new();
+        host.panne = Panne::Vk(-3);
+        host.fail_at = Some(rank);
+        match CarteVulkan::new(&mut host, 32, 32, 64 * 1024, 16 << 20) {
+            Err(fault) => {
+                assert_eq!(fault.cause, Cause::Vk(-3), "rang {rank} : {fault:?}");
+                refused += 1;
+            }
+            // Plus aucune commande à résultat après ce rang.
+            Ok(_) => assert_eq!(host.failed, 0, "rang {rank}"),
+        }
+    }
+    assert!(refused > 30, "{refused} refus");
+}
+
+#[test]
+fn a_reply_spoiled_anywhere_in_the_life_of_the_card_never_panics() {
+    // Une réponse bien formée, puis abîmée de quelques octets, à chaque
+    // rang : ouverture, téléversements, images à flou, relecture, fermeture.
+    // Ni panique, ni commande hors de son moment (l'hôte paniquerait), ni
+    // commande après une réponse illisible.
+    let mut host = Docile::new();
+    life(&mut host).unwrap();
+    let calls = host.calls;
+    assert!(calls > 200, "{calls} appels");
+    let (mut spoiled, mut stopped) = (0, 0);
+    for rank in 0..calls {
+        for salt in [
+            0x9E37_79B9_7F4A_7C15_u64,
+            0xD1B5_4A32_D192_ED03,
+            0x0000_0000_FFFF_0001,
+        ] {
+            let mut host = Docile::new();
+            host.panne = Panne::Bruit(salt.wrapping_mul(u64::from(rank) + 1));
+            host.fail_at = Some(rank);
+            let outcome = life(&mut host);
+            spoiled += host.failed;
+            stopped += u32::from(outcome.is_err());
+        }
+    }
+    // La plupart des réponses abîmées arrêtent la carte ; aucune ne la fait
+    // paniquer.
+    assert!(spoiled > calls, "{spoiled} réponses abîmées");
+    assert!(stopped > calls / 2, "{stopped} vies arrêtées");
+}
+
+#[test]
+fn a_host_that_answers_noise_from_its_first_reply_is_refused_without_panic() {
+    // Du bruit dès la première réponse : l'ouverture s'arrête tout de suite.
+    // Ce que la carte fait d'une réponse abîmée plus loin est jugé avec
+    // l'hôte docile, ci-dessus.
     for seed in 1..=300u64 {
         let fake = Fake::new(Host::Noise(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
         assert!(
@@ -224,30 +350,4 @@ fn the_pure_parts_place_quads_and_texels_exactly() {
             (i + 1) as f32
         );
     }
-}
-
-#[test]
-fn the_card_keeps_its_fault() {
-    // Une carte ne s'ouvre pas sur un hôte d'essai : on vérifie seulement que
-    // l'erreur porte l'étape, pour le diagnostic.
-    let fault = CarteVulkan::new(
-        Fake::new(Host::FailsAt(0, TransportError::Refused)),
-        16,
-        16,
-        4096,
-        1 << 20,
-    )
-    .err()
-    .unwrap();
-    assert!(!fault.what.is_empty());
-    let _ = (
-        CarteError::Device,
-        Tirage::Aplat {
-            dst: Rect::default(),
-            color: 0,
-        },
-        SurfaceId(0),
-    );
-    fn is_card<C: Carte>() {}
-    is_card::<CarteVulkan<Fake>>();
 }

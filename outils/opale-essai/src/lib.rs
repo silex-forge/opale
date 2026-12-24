@@ -79,11 +79,29 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
     let screen = scene.screen();
     let (w, h) = (i64::from(screen.w), i64::from(screen.h));
     let mut out = vec![scene.background(); (w * h) as usize];
+    // La bande de confiance : les lignes du haut, où rien d'une application
+    // ne se voit. Écrit à part de la scène, d'après la seule hauteur.
+    let band = i64::from(scene.trust_band().h);
+    // Les verres floutés : les huit premiers qui se voient.
+    let mut glasses = 0;
     for layer in scene.layers() {
+        let top = if layer.system { 0 } else { band };
         if layer.material == Material::Blur && layer.opacity != 0 {
-            frost(&mut out, screen, layer.rect);
+            // Ce qui se voit du verre : dans l'écran, sous la bande.
+            let (x0, y0) = (
+                i64::from(layer.rect.x).max(0),
+                i64::from(layer.rect.y).max(top),
+            );
+            let x1 = (i64::from(layer.rect.x) + i64::from(layer.rect.w)).min(w);
+            let y1 = (i64::from(layer.rect.y) + i64::from(layer.rect.h)).min(h);
+            if x0 < x1 && y0 < y1 {
+                glasses += 1;
+                if glasses <= 8 {
+                    frost(&mut out, screen, (x0, y0, x1 - 1, y1 - 1));
+                }
+            }
         }
-        for y in 0..h {
+        for y in top..h {
             for x in 0..w {
                 let (lx, ly) = (x - i64::from(layer.rect.x), y - i64::from(layer.rect.y));
                 if lx < 0
@@ -117,17 +135,11 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
 }
 
 /// Le verre dépoli, écrit à part : ce que l'image porte dans la partie
-/// visible du rectangle est flouté en deux passes de neuf points (le long
+/// visible du rectangle (bords compris, donnés par l'appelant) est flouté en deux passes de neuf points (le long
 /// des lignes, puis des colonnes), chacune arrondie au plus proche ; les
 /// voisins hors du rectangle visible sont ceux de son bord.
-fn frost(out: &mut [u32], screen: Rect, rect: Rect) {
+fn frost(out: &mut [u32], screen: Rect, (left, top, right, bottom): (i64, i64, i64, i64)) {
     const WEIGHTS: [u32; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
-    let (left, top) = (i64::from(rect.x).max(0), i64::from(rect.y).max(0));
-    let right = (i64::from(rect.x) + i64::from(rect.w)).min(i64::from(screen.w)) - 1;
-    let bottom = (i64::from(rect.y) + i64::from(rect.h)).min(i64::from(screen.h)) - 1;
-    if right < left || bottom < top {
-        return;
-    }
     for rows in [true, false] {
         let before = out.to_vec();
         for y in top..=bottom {
@@ -169,6 +181,8 @@ pub struct Campagne {
     /// Les surfaces données à la carte.
     pub surfaces: Surfaces,
     next: u32,
+    /// Rang de la prochaine surface du système.
+    system: u32,
 }
 
 impl Campagne {
@@ -179,12 +193,19 @@ impl Campagne {
         let mut rng = Rng::new(seed);
         let side = if rng.below(4) == 0 { 160 } else { 48 };
         let (w, h) = (1 + rng.below(side) as u32, 1 + rng.below(side) as u32);
-        let scene = Scene::new(w, h, colour(&mut rng));
+        let mut scene = Scene::new(w, h, colour(&mut rng));
+        // Une scène sur deux a d'emblée une bande de confiance.
+        if rng.below(2) == 0 {
+            let rows = rng.below(u64::from(h).min(12) + 1) as u32;
+            // Dans l'écran par construction.
+            let _ = scene.set_trust_band(rows);
+        }
         Self {
             rng,
             scene,
             surfaces: Surfaces::new(),
             next: 0,
+            system: 0,
         }
     }
 
@@ -222,16 +243,28 @@ impl Campagne {
                 let content = if self.rng.below(2) == 0 {
                     Content::Fill(colour(&mut self.rng))
                 } else {
-                    // Une fois sur huit, une surface que la carte n'a pas.
-                    if self.rng.below(8) != 0 {
-                        self.upload(carte, self.next)?;
-                    }
                     Content::Surface(SurfaceId(self.next))
                 };
-                // Une fois sur six, une couche du système : opaque.
+                // Une fois sur six, une couche du système : opaque, et ses
+                // surfaces sont du système (les huit premières seulement :
+                // la carte n'en garde pas plus).
                 let system = self.rng.below(6) == 0;
+                // Une fois sur huit, une surface que la carte n'a pas.
+                if let (false, Content::Surface(id)) = (system, content)
+                    && self.rng.below(8) != 0
+                {
+                    self.upload(carte, id.0)?;
+                }
                 let content = match content {
                     Content::Fill(color) if system => Content::Fill(color | 0xFF00_0000),
+                    Content::Surface(_) if system => {
+                        let id = SurfaceId::system(self.system % 8);
+                        self.system += 1;
+                        if self.rng.below(8) != 0 {
+                            self.upload(carte, id.0)?;
+                        }
+                        Content::Surface(id)
+                    }
                     other => other,
                 };
                 let opacity = if system || self.rng.below(2) == 0 {
@@ -279,6 +312,21 @@ impl Campagne {
                 .map_err(scene_error),
             6 => {
                 let (id, fill) = (pick(&mut self.rng), Content::Fill(colour(&mut self.rng)));
+                // Une fois sur quatre, une application tente de montrer une
+                // surface du système (ou le système une surface
+                // d'application) : toujours refusé, rien ne change.
+                if self.rng.below(4) == 0 {
+                    let system = self.scene.layers().iter().any(|l| l.id == id && l.system);
+                    let foreign = if system {
+                        SurfaceId(1)
+                    } else {
+                        SurfaceId::system(0)
+                    };
+                    return match self.scene.set_content(id, Content::Surface(foreign)) {
+                        Err(opale_scene::SceneError::ForeignSurface) => Ok(()),
+                        other => Err(format!("surface étrangère admise : {other:?}")),
+                    };
+                }
                 // Refusé si la couche est du système et l'aplat translucide.
                 match self.scene.set_content(id, fill) {
                     Ok(()) | Err(opale_scene::SceneError::SystemLayerMustBeOpaque) => Ok(()),
@@ -342,7 +390,16 @@ impl Campagne {
                     Err(e) => Err(scene_error(e)),
                 }
             }
-            // Rien ne change : l'image doit être vide.
+            // Une fois sur deux, la bande de confiance change (une fois sur
+            // trois elle disparaît) ; sinon rien ne change, et l'image doit
+            // être vide.
+            _ if self.rng.below(2) == 0 => {
+                let rows = match self.rng.below(3) {
+                    0 => 0,
+                    _ => self.rng.below(u64::from(self.scene.screen().h) + 1) as u32,
+                };
+                self.scene.set_trust_band(rows).map_err(scene_error)
+            }
             _ => Ok(()),
         }
     }

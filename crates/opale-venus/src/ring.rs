@@ -27,6 +27,28 @@ pub const MAX_BUFFER: u32 = 1 << 24;
 
 /// La mémoire partagée avec l'hôte. Tout décalage est en octets depuis le
 /// début de la mémoire ; toute demande hors bornes rend `None`.
+///
+/// # Contrat d'ordre
+///
+/// « Atomique » ne suffit pas : l'anneau compte sur **l'ordre** des accès,
+/// et qui réalise ce trait doit le tenir.
+///
+/// - Les octets donnés à [`Shared::write`] sont visibles de l'hôte **avant**
+///   tout [`Shared::store`] fait ensuite : l'anneau écrit la commande puis
+///   avance `tail`, et l'hôte lit jusqu'à `tail` dès qu'il le voit.
+/// - Un [`Shared::store`] est visible de l'hôte **avant** que le
+///   [`Shared::load`] suivant ne lise : l'anneau écrit `tail` puis lit
+///   `status` pour savoir si l'hôte dort ; l'hôte fait l'inverse (il écrit
+///   `status` puis relit `tail`). Si l'un des deux côtés laisse sa lecture
+///   passer devant son écriture, chacun peut croire l'autre éveillé, et la
+///   commande attend sans fin.
+///
+/// Sur un processeur à mémoire partagée cela veut dire : écritures et
+/// lectures de mots **séquentiellement cohérentes** (`SeqCst`, ou une
+/// barrière complète entre l'écriture de `tail` et la lecture de `status`).
+/// `Relaxed`, ou `Release` pour l'écriture et `Acquire` pour la lecture, ne
+/// suffisent pas : ils n'ordonnent pas une écriture avant une lecture d'un
+/// autre mot. Le banc d'essai est en `SeqCst`.
 pub trait Shared {
     /// Lit un mot que l'hôte peut changer à tout instant (lecture atomique).
     fn load(&self, offset: usize) -> Option<u32>;

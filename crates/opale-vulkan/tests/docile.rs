@@ -15,412 +15,11 @@
 
 use opale_rendu::{Carte, CarteError, RenduError, Tirage, render};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
-use opale_venus::ring::Shared;
 use opale_vk::*;
-use opale_vulkan::{CarteVulkan, Cause, Transport, TransportError};
+use opale_vulkan::{CarteVulkan, Cause};
 
-const REPLIES: &str = include_str!("../../opale-vk/tests/reference/reponses.txt");
-
-/// Une réponse de référence d'`opale-vk`.
-fn reference(name: &str) -> Vec<u8> {
-    let line = REPLIES
-        .lines()
-        .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')))
-        .unwrap();
-    (0..line.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
-        .collect()
-}
-
-/// La valeur la plus récente attachée à cette clé.
-fn pair(pairs: &[(u64, u64)], key: u64) -> Option<u64> {
-    pairs.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| *v)
-}
-
-fn words(values: &[u32]) -> Vec<u8> {
-    values.iter().flat_map(|w| w.to_le_bytes()).collect()
-}
-
-fn word(bytes: &[u8], index: usize) -> u32 {
-    u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
-}
-
-struct Memory(Vec<u8>);
-
-impl Shared for Memory {
-    fn load(&self, _: usize) -> Option<u32> {
-        None
-    }
-    fn store(&mut self, _: usize, _: u32) -> Option<()> {
-        None
-    }
-    fn write(&mut self, offset: usize, bytes: &[u8]) -> Option<()> {
-        self.0
-            .get_mut(offset..offset.checked_add(bytes.len())?)?
-            .copy_from_slice(bytes);
-        Some(())
-    }
-    fn read(&self, offset: usize, out: &mut [u8]) -> Option<()> {
-        out.copy_from_slice(self.0.get(offset..offset.checked_add(out.len())?)?);
-        Some(())
-    }
-}
-
-/// L'hôte docile.
-struct Docile {
-    /// Chaque commande reçue.
-    log: Vec<Vec<u8>>,
-    next: u64,
-    /// Le transport échoue (délai dépassé, rien n'est exécuté) à l'appel de
-    /// ce rang, compté depuis l'armement.
-    fail_at: Option<u32>,
-    /// Le transport échoue à tous les appels.
-    down: bool,
-    /// Ce que l'hôte annonce pour la mémoire d'une image.
-    image_bytes: u64,
-    /// Ce que l'hôte annonce comme plus grand côté d'image.
-    max_side: u32,
-    // L'état que Vulkan impose.
-    recording: bool,
-    executable: bool,
-    in_pass: bool,
-    signaled: bool,
-    /// La vue d'image de chaque tampon d'image, et celle de chaque jeu de
-    /// descripteurs.
-    attachments: Vec<(u64, u64)>,
-    sampled: Vec<(u64, u64)>,
-    views: Vec<u64>,
-    /// Le tampon d'image de la passe ouverte, et le jeu de texture lié
-    /// depuis le dernier changement de pipeline.
-    target: u64,
-    bound: Option<u64>,
-    /// Les tampons d'image des passes ouvertes, dans l'ordre, et leurs
-    /// zones de rendu (x, y, largeur, hauteur).
-    targets: Vec<u64>,
-    areas: Vec<[u32; 4]>,
-    /// L'image de chaque vue, et les images écrites par une passe que nulle
-    /// barrière n'a encore rendues lisibles.
-    images: Vec<(u64, u64)>,
-    unsettled: Vec<u64>,
-}
-
-impl Docile {
-    fn new() -> Self {
-        Self {
-            log: Vec::new(),
-            next: 100,
-            fail_at: None,
-            down: false,
-            image_bytes: 4096,
-            max_side: 16384,
-            recording: false,
-            executable: false,
-            in_pass: false,
-            signaled: false,
-            attachments: Vec::new(),
-            sampled: Vec::new(),
-            views: Vec::new(),
-            target: 0,
-            bound: None,
-            targets: Vec::new(),
-            areas: Vec::new(),
-            images: Vec::new(),
-            unsettled: Vec::new(),
-        }
-    }
-
-    /// Les commandes de ce type reçues depuis ce rang du journal.
-    fn of(&self, kind: i32, since: usize) -> Vec<&[u8]> {
-        self.log[since..]
-            .iter()
-            .filter(|c| word(c, 0) == kind.cast_unsigned())
-            .map(Vec::as_slice)
-            .collect()
-    }
-
-    fn fails(&mut self) -> Result<(), TransportError> {
-        if self.down {
-            return Err(TransportError::Timeout);
-        }
-        match &mut self.fail_at {
-            Some(0) => {
-                self.fail_at = None;
-                Err(TransportError::Timeout)
-            }
-            Some(rank) => {
-                *rank -= 1;
-                Ok(())
-            }
-            None => Ok(()),
-        }
-    }
-
-    /// Reçoit une commande : juge l'ordre, puis rend la réponse.
-    #[allow(non_upper_case_globals, clippy::too_many_lines)]
-    fn receive(&mut self, command: &[u8]) -> Vec<u8> {
-        assert!(command.len() >= 8 && command.len().is_multiple_of(4));
-        self.log.push(command.to_vec());
-        let kind = word(command, 0).cast_signed();
-        let tail = |n: usize| command[command.len() - n..].to_vec();
-        let result = |ret: i32| words(&[kind.cast_unsigned(), ret.cast_unsigned()]);
-        let wide = |at: usize| u64::from_le_bytes(command[at..at + 8].try_into().unwrap());
-        let created = || {
-            let mut reply = words(&[kind.cast_unsigned(), 0, 1, 0]);
-            reply.extend(tail(8));
-            reply
-        };
-        let listed = || {
-            let mut reply = words(&[kind.cast_unsigned(), 0, 1, 0]);
-            reply.extend(tail(8));
-            reply
-        };
-        match kind {
-            VK_COMMAND_TYPE_vkEnumerateInstanceVersion_EXT => {
-                reference("vkEnumerateInstanceVersion")
-            }
-            VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT => {
-                if word(command, 7) == 0 {
-                    reference("vkEnumeratePhysicalDevices.compte")
-                } else {
-                    let mut reply = words(&[kind.cast_unsigned(), 0, 1, 0, 2, 2, 0]);
-                    reply.extend(tail(16));
-                    reply
-                }
-            }
-            VK_COMMAND_TYPE_vkGetPhysicalDeviceProperties_EXT => {
-                let mut reply = reference("vkGetPhysicalDeviceProperties");
-                // maxImageDimension2D : le premier 16384 de la réponse.
-                let at = (0..reply.len() / 4)
-                    .find(|i| word(&reply, *i) == 16384)
-                    .unwrap();
-                reply[at * 4..at * 4 + 4].copy_from_slice(&self.max_side.to_le_bytes());
-                reply
-            }
-            VK_COMMAND_TYPE_vkGetPhysicalDeviceQueueFamilyProperties_EXT => {
-                if word(command, 7) == 0 {
-                    reference("vkGetPhysicalDeviceQueueFamilyProperties.compte")
-                } else {
-                    reference("vkGetPhysicalDeviceQueueFamilyProperties")
-                }
-            }
-            VK_COMMAND_TYPE_vkGetPhysicalDeviceMemoryProperties_EXT => {
-                reference("vkGetPhysicalDeviceMemoryProperties")
-            }
-            VK_COMMAND_TYPE_vkGetDeviceQueue2_EXT => {
-                let mut reply = words(&[kind.cast_unsigned(), 1, 0]);
-                reply.extend(tail(8));
-                reply
-            }
-            VK_COMMAND_TYPE_vkGetImageMemoryRequirements_EXT => {
-                let mut reply = words(&[kind.cast_unsigned(), 1, 0]);
-                reply.extend(self.image_bytes.to_le_bytes());
-                reply.extend(4096u64.to_le_bytes());
-                reply.extend(words(&[1]));
-                reply
-            }
-            VK_COMMAND_TYPE_vkGetBufferMemoryRequirements_EXT => {
-                // La taille demandée à la création du tampon, arrondie.
-                let create = self
-                    .of(VK_COMMAND_TYPE_vkCreateBuffer_EXT, 0)
-                    .last()
-                    .map(|c| u64::from_le_bytes(c[40..48].try_into().unwrap()))
-                    .unwrap();
-                let mut reply = words(&[kind.cast_unsigned(), 1, 0]);
-                reply.extend(create.next_multiple_of(4096).to_le_bytes());
-                reply.extend(4096u64.to_le_bytes());
-                reply.extend(words(&[1]));
-                reply
-            }
-            VK_COMMAND_TYPE_vkAllocateCommandBuffers_EXT
-            | VK_COMMAND_TYPE_vkAllocateDescriptorSets_EXT
-            | VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT => listed(),
-            VK_COMMAND_TYPE_vkCreateInstance_EXT
-            | VK_COMMAND_TYPE_vkCreateDevice_EXT
-            | VK_COMMAND_TYPE_vkCreateImage_EXT
-            | VK_COMMAND_TYPE_vkAllocateMemory_EXT
-            | VK_COMMAND_TYPE_vkCreateRenderPass_EXT
-            | VK_COMMAND_TYPE_vkCreateSampler_EXT
-            | VK_COMMAND_TYPE_vkCreateDescriptorSetLayout_EXT
-            | VK_COMMAND_TYPE_vkCreateDescriptorPool_EXT
-            | VK_COMMAND_TYPE_vkCreatePipelineLayout_EXT
-            | VK_COMMAND_TYPE_vkCreateShaderModule_EXT
-            | VK_COMMAND_TYPE_vkCreateBuffer_EXT
-            | VK_COMMAND_TYPE_vkCreateCommandPool_EXT
-            | VK_COMMAND_TYPE_vkCreateFence_EXT => created(),
-            VK_COMMAND_TYPE_vkBindImageMemory_EXT | VK_COMMAND_TYPE_vkBindBufferMemory_EXT => {
-                result(0)
-            }
-            VK_COMMAND_TYPE_vkBeginCommandBuffer_EXT => {
-                assert!(
-                    !self.recording,
-                    "vkBeginCommandBuffer pendant un enregistrement"
-                );
-                assert!(
-                    !self.signaled,
-                    "vkBeginCommandBuffer avant la fin du travail soumis"
-                );
-                self.recording = true;
-                self.executable = false;
-                result(0)
-            }
-            VK_COMMAND_TYPE_vkEndCommandBuffer_EXT => {
-                assert!(self.recording, "vkEndCommandBuffer sans enregistrement");
-                assert!(!self.in_pass, "vkEndCommandBuffer dans une passe");
-                self.recording = false;
-                self.executable = true;
-                result(0)
-            }
-            VK_COMMAND_TYPE_vkCmdBeginRenderPass_EXT => {
-                assert!(
-                    self.recording && !self.in_pass,
-                    "vkCmdBeginRenderPass mal placé"
-                );
-                self.in_pass = true;
-                self.target = wide(44);
-                assert!(
-                    self.attachments.iter().any(|(fb, _)| *fb == self.target),
-                    "passe sur un tampon d'image inconnu"
-                );
-                self.targets.push(self.target);
-                self.areas.push([13, 14, 15, 16].map(|i| word(command, i)));
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdBindPipeline_EXT => {
-                assert!(self.in_pass, "pipeline lié hors d'une passe");
-                self.bound = None;
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdBindDescriptorSets_EXT => {
-                assert!(self.in_pass, "descripteurs liés hors d'une passe");
-                // Le premier jeu : celui de la texture.
-                self.bound = Some(wide(44));
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdDraw_EXT => {
-                assert!(self.in_pass, "tirage hors d'une passe");
-                // Vulkan interdit de lire l'image qu'on est en train d'écrire.
-                if let Some(set) = self.bound {
-                    let read = pair(&self.sampled, set).expect("jeu de descripteurs jamais écrit");
-                    let written = pair(&self.attachments, self.target).unwrap();
-                    assert_ne!(read, written, "tirage qui lit l'image qu'il écrit");
-                    // Ni une image qu'une passe a écrite sans qu'une barrière
-                    // l'ait rendue lisible.
-                    if let Some(image) = pair(&self.images, read) {
-                        assert!(
-                            !self.unsettled.contains(&image),
-                            "tirage qui lit une image écrite sans barrière"
-                        );
-                    }
-                }
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkUpdateDescriptorSets_EXT => {
-                // Une image échantillonnée (type 2) : sa vue doit exister.
-                if word(command, 15) == 2 {
-                    let (set, view) = (wide(40), wide(80));
-                    assert!(self.views.contains(&view), "descripteur d'une vue inconnue");
-                    self.sampled.push((set, view));
-                }
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCreateImageView_EXT => {
-                self.views.push(wide(command.len() - 8));
-                self.images.push((wide(command.len() - 8), wide(40)));
-                created()
-            }
-            VK_COMMAND_TYPE_vkCreateFramebuffer_EXT => {
-                let view = wide(60);
-                assert!(
-                    self.views.contains(&view),
-                    "tampon d'image sur une vue inconnue"
-                );
-                self.attachments.push((wide(command.len() - 8), view));
-                created()
-            }
-            VK_COMMAND_TYPE_vkCmdEndRenderPass_EXT => {
-                assert!(self.in_pass, "vkCmdEndRenderPass sans passe");
-                self.in_pass = false;
-                // Ce que la passe a écrit n'est pas encore lisible.
-                let written = pair(&self.attachments, self.target).unwrap();
-                self.unsettled.push(pair(&self.images, written).unwrap());
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdPushConstants_EXT => {
-                assert!(self.in_pass, "constantes poussées hors d'une passe");
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT => {
-                assert!(self.recording && !self.in_pass, "barrière mal placée");
-                // Écriture de cible de couleur (0x100) rendue lisible aux
-                // nuanceurs (0x20).
-                if word(command, 19) & 0x100 != 0 && word(command, 20) & 0x20 != 0 {
-                    let image = wide(100);
-                    self.unsettled.retain(|i| *i != image);
-                }
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT
-            | VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT => {
-                assert!(self.recording && !self.in_pass, "copie mal placée");
-                Vec::new()
-            }
-            VK_COMMAND_TYPE_vkQueueSubmit_EXT => {
-                assert!(self.executable, "vkQueueSubmit d'un tampon non fini");
-                assert!(!self.signaled, "vkQueueSubmit avec une barrière déjà levée");
-                self.executable = false;
-                self.signaled = true;
-                result(0)
-            }
-            VK_COMMAND_TYPE_vkGetFenceStatus_EXT => result(if self.signaled {
-                VK_SUCCESS
-            } else {
-                VK_NOT_READY
-            }),
-            VK_COMMAND_TYPE_vkResetFences_EXT => {
-                self.signaled = false;
-                result(0)
-            }
-            // Destructions et mises à jour : rien à répondre.
-            _ => Vec::new(),
-        }
-    }
-}
-
-impl Transport for Docile {
-    type Memory = Memory;
-    fn id(&mut self) -> u64 {
-        self.next += 1;
-        self.next
-    }
-    fn run(&mut self, command: &[u8]) -> Result<(), TransportError> {
-        self.fails()?;
-        let reply = self.receive(command);
-        assert!(reply.is_empty(), "commande à réponse passée sans réponse");
-        Ok(())
-    }
-    fn call(&mut self, command: &[u8], reply: &mut [u8]) -> Result<(), TransportError> {
-        self.fails()?;
-        assert_eq!(
-            word(command, 1),
-            1,
-            "commande à réponse sans le bit de réponse"
-        );
-        let answer = self.receive(command);
-        assert!(
-            !answer.is_empty(),
-            "commande {} sans réponse connue",
-            word(command, 0)
-        );
-        reply[..answer.len()].copy_from_slice(&answer);
-        Ok(())
-    }
-    fn map(&mut self, _: u64, size: u64) -> Result<Memory, TransportError> {
-        self.fails()?;
-        Ok(Memory(vec![0; usize::try_from(size).unwrap()]))
-    }
-    fn wait(&mut self, _: u32) {}
-}
+mod commun;
+use commun::{Docile, Panne, word};
 
 const STAGING: usize = 64 * 1024;
 const BUDGET: u64 = 16 << 20;
@@ -464,7 +63,7 @@ fn scene() -> Scene {
         .push(layer(
             3,
             Rect::new(16, 16, 8, 8),
-            Content::Surface(SurfaceId(2)),
+            Content::Surface(SurfaceId::system(2)),
             true,
         ))
         .unwrap();
@@ -491,7 +90,7 @@ fn the_card_opens_and_plays_a_frame_in_a_valid_order() {
         .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
         .unwrap();
     carte
-        .upload(SurfaceId(2), 8, 8, &[0xFF00_00FF; 64])
+        .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
         .unwrap();
     let mut scene = scene();
     let stats = render(&mut carte, &scene.frame()).unwrap();
@@ -556,7 +155,7 @@ fn a_system_layer_is_drawn_without_blending_and_keeps_the_screen_opaque() {
         .upload(SurfaceId(1), 8, 8, &[0x8000_8000; 64])
         .unwrap();
     carte
-        .upload(SurfaceId(2), 8, 8, &[0x4000_0040; 64])
+        .upload(SurfaceId::system(2), 8, 8, &[0x4000_0040; 64])
         .unwrap();
     let scene = scene();
     render(&mut carte, &scene.frame()).unwrap();
@@ -645,7 +244,7 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
         .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
         .unwrap();
     carte
-        .upload(SurfaceId(2), 8, 8, &[0xFF00_00FF; 64])
+        .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
         .unwrap();
     let scene = scene();
     render(&mut carte, &scene.frame()).unwrap();
@@ -660,11 +259,11 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
             .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
             .unwrap();
         carte
-            .upload(SurfaceId(2), 8, 8, &[0xFF00_00FF; 64])
+            .upload(SurfaceId::system(2), 8, 8, &[0xFF00_00FF; 64])
             .unwrap();
         arm(&mut carte, rank);
         let first = render(&mut carte, &scene.frame());
-        if first.is_err() {
+        if carte.transport().failed == 1 {
             failed += 1;
             assert_eq!(
                 first,
@@ -672,6 +271,12 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
                 "rang {rank}"
             );
             assert!(carte.fault().is_some());
+            assert!(
+                !carte.lost(),
+                "un refus de l'hôte n'est pas une carte perdue"
+            );
+        } else {
+            first.unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
         }
         // L'image suivante, la même (la scène n'a rien oublié), passe, et
         // l'hôte n'a vu aucune commande hors de son moment (il paniquerait).
@@ -689,12 +294,17 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
         );
         assert!(host.of(VK_COMMAND_TYPE_vkCmdDraw_EXT, 0).len() >= draws);
     }
-    // L'image coûte bien plus d'une dizaine d'appels, et chacun a échoué une
-    // fois.
-    assert!((12..64).contains(&failed), "{failed} rangs d'échec");
+    // Chaque commande à résultat de l'image a été refusée une fois :
+    // ouverture et clôture de l'enregistrement, soumission, lecture et
+    // remise de la barrière.
+    assert!((5..64).contains(&failed), "{failed} rangs d'échec");
 }
 
+/// Arme un refus de l'hôte (`VK_ERROR_OUT_OF_HOST_MEMORY`) à la première
+/// commande à résultat venue à partir de ce rang : l'hôte a répondu, son
+/// état est connu, la carte doit s'en remettre.
 fn arm(carte: &mut CarteVulkan<&mut Docile>, rank: u32) {
+    carte.transport().panne = Panne::Vk(-1);
     carte.transport().fail_at = Some(rank);
 }
 
@@ -702,32 +312,258 @@ fn disarm(carte: &mut CarteVulkan<&mut Docile>) {
     carte.transport().fail_at = None;
 }
 
+/// Une image de la scène d'essai, avec un téléversement et une mise à jour :
+/// ce que coûte la vie ordinaire de la carte.
+fn life(carte: &mut CarteVulkan<&mut Docile>, scene: &Scene) -> Result<(), String> {
+    carte
+        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .map_err(|e| format!("{e:?}"))?;
+    render(carte, &scene.frame()).map_err(|e| format!("{e:?}"))?;
+    carte
+        .update(SurfaceId(1), Rect::new(1, 1, 2, 2), &[0xFF00_00FF; 4])
+        .map_err(|e| format!("{e:?}"))?;
+    render(carte, &scene.frame()).map_err(|e| format!("{e:?}"))?;
+    carte.pixels().map_err(|e| format!("{e:?}"))?;
+    Ok(())
+}
+
 #[test]
-fn a_transport_that_stays_down_never_leaves_the_card_out_of_order() {
+fn a_command_left_without_answer_loses_the_card_for_good() {
+    let scene = scene();
+    // Combien d'appels coûte cette vie ?
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let opened = carte.transport().log.len();
+    life(&mut carte, &scene).unwrap();
+    let calls = u32::try_from(carte.transport().log.len() - opened).unwrap();
+    drop(carte);
+    assert!(calls > 60, "{calls} appels");
+    // Deux pannes : rien n'est exécuté ; ou la commande **est exécutée** et
+    // sa réponse se perd. Dans les deux cas la carte ne sait plus où en est
+    // l'hôte : elle est perdue, et plus rien ne part — ni abandon, ni image,
+    // ni destruction, ni fermeture. Un tampon de commandes peut-être en
+    // cours n'est donc jamais réenregistré.
+    for panne in [Panne::Avant, Panne::Apres] {
+        for rank in 0..calls {
+            let mut host = Docile::new();
+            let mut carte = open(&mut host);
+            carte.transport().panne = panne;
+            carte.transport().fail_at = Some(rank);
+            let outcome = life(&mut carte, &scene);
+            let context = format!("{panne:?}, rang {rank}");
+            assert!(outcome.is_err(), "{context}");
+            assert_eq!(carte.transport().failed, 1, "{context}");
+            assert!(carte.lost(), "{context}");
+            assert_eq!(
+                carte.fault().map(|f| f.cause),
+                Some(Cause::Transport(opale_vulkan::TransportError::Timeout)),
+                "{context} : la cause première est gardée"
+            );
+            // Tout est refusé, sans une commande.
+            assert_eq!(
+                render(&mut carte, &scene.frame()),
+                Err(RenduError::Carte(CarteError::Lost))
+            );
+            assert_eq!(
+                carte.upload(SurfaceId(3), 4, 4, &[0; 16]),
+                Err(CarteError::Lost)
+            );
+            assert_eq!(
+                carte.update(SurfaceId(1), Rect::new(0, 0, 1, 1), &[0]),
+                Err(CarteError::Lost),
+                "{context}"
+            );
+            assert_eq!(carte.begin(Rect::new(0, 0, 4, 4), 0), Err(CarteError::Lost));
+            assert_eq!(carte.present(), Err(CarteError::Lost));
+            carte.abandon();
+            carte.forget(SurfaceId(1));
+            assert_eq!(carte.pixels().err().map(|e| e.cause), Some(Cause::Lost));
+            // La fermeture rend le transport sans rien envoyer : c'est le
+            // contexte entier qu'il faut détruire.
+            carte
+                .close()
+                .unwrap_or_else(|e| panic!("{context} : {e:?}"));
+            assert_eq!(host.after_timeout, 0, "{context} : commande après la perte");
+        }
+    }
+}
+
+#[test]
+fn a_transport_that_stays_down_costs_one_command_and_no_more() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let scene = scene();
+    carte.transport().down = true;
+    assert!(render(&mut carte, &scene.frame()).is_err());
+    assert!(carte.lost());
+    for _ in 0..5 {
+        assert_eq!(
+            render(&mut carte, &scene.frame()),
+            Err(RenduError::Carte(CarteError::Lost))
+        );
+        carte.abandon();
+    }
+    assert_eq!(carte.transport().after_timeout, 0);
+}
+
+#[test]
+fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
+    use opale_vulkan::FENCE_DEADLINE_MICROS;
+    let scene = scene();
+    // Chaque échange avec l'hôte coûte 300 ms : compter les lectures de la
+    // barrière ne suffit pas, c'est l'horloge qui borne.
+    for (tick, frozen) in [(300_000, false), (0, false), (0, true)] {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.transport().stuck = true;
+        carte.transport().tick = tick;
+        carte.transport().frozen = frozen;
+        let (start, waits) = (carte.transport().clock, carte.transport().waits);
+        assert_eq!(
+            render(&mut carte, &scene.frame()),
+            Err(RenduError::Carte(CarteError::Device)),
+            "pas {tick}"
+        );
+        assert!(carte.lost());
+        let spent = carte.transport().clock - start;
+        let waited = carte.transport().waits - waits;
+        if frozen {
+            // Horloge figée : les pauses, comptées, bornent l'attente.
+            assert!(
+                waited <= FENCE_DEADLINE_MICROS / 1500 + 1,
+                "{waited} pauses"
+            );
+        } else {
+            // L'échéance, plus au pire l'échange en cours et les quelques
+            // commandes de l'image avant la soumission.
+            assert!(
+                spent >= FENCE_DEADLINE_MICROS,
+                "{spent} µs : abandon trop tôt"
+            );
+            assert!(
+                spent <= FENCE_DEADLINE_MICROS + 20 * tick + 1500,
+                "pas {tick} : {spent} µs"
+            );
+        }
+        // L'abandon et les appels suivants n'attendent plus rien.
+        let (clock, waits) = (carte.transport().clock, carte.transport().waits);
+        carte.abandon();
+        assert_eq!(
+            render(&mut carte, &scene.frame()),
+            Err(RenduError::Carte(CarteError::Lost))
+        );
+        assert_eq!(
+            carte.upload(SurfaceId(9), 2, 2, &[0; 4]),
+            Err(CarteError::Lost)
+        );
+        assert_eq!(
+            (carte.transport().clock, carte.transport().waits),
+            (clock, waits)
+        );
+    }
+}
+
+#[test]
+fn a_surface_forgotten_while_the_card_uses_it_is_destroyed_afterwards() {
     let mut host = Docile::new();
     let mut carte = open(&mut host);
     carte
         .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
         .unwrap();
-    let scene = scene();
-    for rank in [3, 9, 15] {
-        arm(&mut carte, rank);
-        let _ = render(&mut carte, &scene.frame());
-        carte.transport().down = true;
-        // L'abandon lui-même échoue : la carte le sait et ne commence rien
-        // tant qu'elle n'a pas pu se remettre en ordre.
-        assert!(render(&mut carte, &scene.frame()).is_err());
-        assert_eq!(
-            carte.upload(SurfaceId(3), 4, 4, &[0; 16]),
-            Err(CarteError::Device)
-        );
-        assert!(carte.pixels().is_err());
-        carte.transport().down = false;
-        disarm(&mut carte);
-        // Le transport revenu, elle s'y remet d'elle-même.
-        render(&mut carte, &scene.frame()).unwrap();
-        carte.pixels().unwrap();
-    }
+    let used = carte.used();
+    carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+    let couche = Tirage::Couche {
+        dst: Rect::new(4, 8, 8, 8),
+        surface: SurfaceId(1),
+        x: 0,
+        y: 0,
+        opacity: 255,
+        opaque: false,
+    };
+    carte.draw(&couche).unwrap();
+    // L'application ferme sa fenêtre au milieu de l'image : la surface
+    // n'existe plus pour personne, mais rien n'est détruit tant que le
+    // travail enregistré s'en sert (l'hôte paniquerait).
+    let since = carte.transport().log.len();
+    carte.forget(SurfaceId(1));
+    assert_eq!(carte.surface(SurfaceId(1)), None);
+    assert_eq!(carte.draw(&couche), Err(CarteError::UnknownSurface));
+    assert_eq!(
+        carte.transport().log.len(),
+        since,
+        "aucune commande à l'oubli"
+    );
+    assert_eq!(
+        carte.used(),
+        used,
+        "le budget n'est rendu qu'à la destruction"
+    );
+    carte.end().unwrap();
+    carte.present().unwrap();
+    // Le travail fini, l'image est rendue, et son budget avec.
+    assert_eq!(carte.used(), used - 4096);
+    drop(carte);
+    let destroyed = host.of(VK_COMMAND_TYPE_vkDestroyImageView_EXT, since).len();
+    assert_eq!(destroyed, 1);
+    let order: Vec<i32> = host.log[since..]
+        .iter()
+        .map(|c| word(c, 0).cast_signed())
+        .collect();
+    let at = |kind: i32| order.iter().position(|k| *k == kind).unwrap();
+    assert!(at(VK_COMMAND_TYPE_vkResetFences_EXT) < at(VK_COMMAND_TYPE_vkDestroyImageView_EXT));
+}
+
+#[test]
+fn a_replacement_refused_for_the_budget_keeps_the_old_surface() {
+    let mut host = Docile::new();
+    let mut carte =
+        CarteVulkan::new(&mut host, 32, 32, STAGING, 2 * 4096 + 64 * 1024 + 8192).unwrap();
+    carte
+        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .unwrap();
+    let (used, since) = (carte.used(), carte.transport().log.len());
+    // L'hôte annonce pour la nouvelle image plus que ce qui reste, même
+    // l'ancienne rendue : le refus ne doit pas avoir déjà détruit l'ancienne.
+    carte.transport().image_bytes = 16384;
+    assert_eq!(
+        carte.upload(SurfaceId(1), 16, 16, &[0; 256]),
+        Err(CarteError::Budget)
+    );
+    assert_eq!(carte.surface(SurfaceId(1)), Some((8, 8)));
+    assert_eq!(carte.used(), used);
+    assert!(!carte.lost());
+    // L'image sondée est rendue, pas l'ancienne.
+    assert_eq!(
+        carte
+            .transport()
+            .of(VK_COMMAND_TYPE_vkDestroyImage_EXT, since)
+            .len(),
+        1
+    );
+    assert!(
+        carte
+            .transport()
+            .of(VK_COMMAND_TYPE_vkDestroyImageView_EXT, since)
+            .is_empty()
+    );
+    // Et l'ancienne se tire toujours.
+    carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+    let couche = Tirage::Couche {
+        dst: Rect::new(0, 0, 8, 8),
+        surface: SurfaceId(1),
+        x: 0,
+        y: 0,
+        opacity: 255,
+        opaque: false,
+    };
+    carte.draw(&couche).unwrap();
+    carte.end().unwrap();
+    carte.present().unwrap();
+    // Un hôte honnête : le remplacement passe, l'ancienne est rendue.
+    carte.transport().image_bytes = 4096;
+    carte.upload(SurfaceId(1), 16, 16, &[0; 256]).unwrap();
+    assert_eq!(carte.surface(SurfaceId(1)), Some((16, 16)));
+    assert_eq!(carte.used(), used);
 }
 
 #[test]
@@ -1155,4 +991,160 @@ fn the_relay_of_the_blur_is_judged_against_what_the_screen_left_of_the_budget() 
 #[test]
 fn the_shaders_and_the_reference_blur_with_the_same_weights() {
     assert_eq!(opale_nuanceur::nuanceurs::FLOU, opale_rendu::FLOU);
+}
+
+#[test]
+fn a_staging_buffer_announced_larger_is_judged_with_the_relay() {
+    // L'hôte annonce un tampon de transfert plus gros que demandé : écran,
+    // relais et tampon dépassent le budget d'un octet.
+    let budget = 2 * 4096 + 64 * 1024 + 8192;
+    let mut host = Docile::new();
+    host.buffer_extra = 8192 + 4096;
+    let fault = CarteVulkan::new(&mut host, 32, 32, STAGING, budget)
+        .err()
+        .unwrap();
+    assert_eq!(fault.cause, Cause::Budget);
+    let mut host = Docile::new();
+    host.buffer_extra = 8192;
+    let carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
+    assert_eq!(carte.used(), budget);
+}
+
+#[test]
+fn zones_in_a_cross_and_two_glasses_keep_every_pass_synchronized() {
+    // Deux zones en croix : deux passes qui se recouvrent, sans flou. Puis
+    // deux verres : le relais sert deux fois, l'écran est rouvert deux fois.
+    // L'hôte refuse toute passe qui garde une image écrite sans dépendance,
+    // tout tirage ou toute copie qui la lit sans barrière.
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let mut scene = Scene::new(32, 32, 0xFF10_2030);
+    scene
+        .push(layer(
+            1,
+            Rect::new(0, 0, 32, 32),
+            Content::Fill(0x8010_2030),
+            false,
+        ))
+        .unwrap();
+    render(&mut carte, &scene.frame()).unwrap();
+    scene.done();
+    scene.damage(LayerId(1), Rect::new(4, 8, 12, 4)).unwrap();
+    scene.damage(LayerId(1), Rect::new(8, 4, 4, 12)).unwrap();
+    let frame = scene.frame();
+    assert_eq!(frame.passes.len(), 2, "en croix : deux passes");
+    render(&mut carte, &frame).unwrap();
+    scene.done();
+    for (id, x) in [(2, 2), (3, 18)] {
+        let mut glass = layer(
+            id,
+            Rect::new(x, 20, 10, 8),
+            Content::Fill(0x4000_0000),
+            false,
+        );
+        glass.material = Material::Blur;
+        scene.push(glass).unwrap();
+    }
+    scene.damage(LayerId(1), Rect::new(0, 0, 32, 32)).unwrap();
+    let stats = render(&mut carte, &scene.frame()).unwrap();
+    assert_eq!((stats.passes, stats.draws), (1, 5));
+    carte.pixels().unwrap();
+    render(&mut carte, &scene.frame()).unwrap();
+    carte.close().unwrap();
+}
+
+#[test]
+fn applications_cannot_exhaust_the_share_of_the_system() {
+    // Ce que coûte la carte nue ; puis une carte dont le budget laisse
+    // 24 576 octets aux surfaces, dont 8 192 gardés au système.
+    let mut host = Docile::new();
+    let bare = open(&mut host).used();
+    let mut host = Docile::new();
+    let budget = bare + 24576;
+    let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
+    let room = budget - carte.used();
+    carte.set_system_reserve(8192);
+    // Chaque image coûte 4 096 octets chez cet hôte.
+    let fit = u32::try_from((room - 8192) / 4096).unwrap();
+    assert!(
+        fit >= 2 && u64::from(fit) * 4096 == room - 8192,
+        "{fit} images"
+    );
+    for id in 0..fit {
+        carte.upload(SurfaceId(id), 8, 8, &[0; 64]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(SurfaceId(fit), 8, 8, &[0; 64]),
+        Err(CarteError::Budget)
+    );
+    assert!(!carte.lost());
+    // Le système a encore ses deux images, pas trois.
+    carte.upload(SurfaceId::system(0), 8, 8, &[0; 64]).unwrap();
+    carte.upload(SurfaceId::system(1), 8, 8, &[0; 64]).unwrap();
+    assert_eq!(
+        carte.upload(SurfaceId::system(2), 8, 8, &[0; 64]),
+        Err(CarteError::Budget)
+    );
+    assert_eq!(carte.used(), budget);
+    // La réserve se reconstitue quand le système rend, et reste hors
+    // d'atteinte : une application ne reprend que ce qu'une application rend.
+    carte.forget(SurfaceId::system(1));
+    assert_eq!(
+        carte.upload(SurfaceId(fit), 8, 8, &[0; 64]),
+        Err(CarteError::Budget)
+    );
+    carte.forget(SurfaceId(0));
+    carte.upload(SurfaceId(fit), 8, 8, &[0; 64]).unwrap();
+    // Un remplacement par plus grand que ce que l'application rend ne
+    // l'entame pas non plus.
+    carte.transport().image_bytes = 8192;
+    assert_eq!(
+        carte.upload(SurfaceId(fit), 16, 16, &[0; 256]),
+        Err(CarteError::Budget)
+    );
+    assert_eq!(carte.surface(SurfaceId(fit)), Some((8, 8)));
+    // Tout se tire encore : l'invite du système passe, carte saturée.
+    carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+    carte
+        .draw(&Tirage::Couche {
+            dst: Rect::new(0, 0, 8, 8),
+            surface: SurfaceId::system(0),
+            x: 0,
+            y: 0,
+            opacity: 255,
+            opaque: true,
+        })
+        .unwrap();
+    carte.end().unwrap();
+    carte.present().unwrap();
+}
+
+#[test]
+fn applications_cannot_take_the_surfaces_of_the_system() {
+    use opale_rendu::{MAX_SURFACES, SYSTEM_SURFACES};
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.transport().image_bytes = 64;
+    let apps = u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap();
+    for id in 0..apps {
+        carte.upload(SurfaceId(id), 1, 1, &[0]).unwrap();
+    }
+    let since = carte.transport().log.len();
+    assert_eq!(
+        carte.upload(SurfaceId(apps), 1, 1, &[0]),
+        Err(CarteError::TooManySurfaces)
+    );
+    assert_eq!(
+        carte.transport().log.len(),
+        since,
+        "refusé sans une commande"
+    );
+    for rank in 0..u32::try_from(SYSTEM_SURFACES).unwrap() {
+        carte.upload(SurfaceId::system(rank), 1, 1, &[0]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(SurfaceId::system(99), 1, 1, &[0]),
+        Err(CarteError::TooManySurfaces)
+    );
+    carte.upload(SurfaceId(3), 2, 2, &[0; 4]).unwrap();
 }

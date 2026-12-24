@@ -38,7 +38,7 @@ fn desk() -> Scene {
             Content::Surface(SurfaceId(1)),
         ))
         .unwrap();
-    scene.done();
+    settle(&mut scene);
     scene
 }
 
@@ -175,7 +175,7 @@ fn what_an_opaque_fill_covers_is_not_drawn() {
             Content::Fill(0x8000_0040),
         ))
         .unwrap();
-    scene.done();
+    settle(&mut scene);
     // Une zone toute sous l'aplat opaque : la surface du dessous n'est pas
     // tirée, ce qui est au-dessus l'est.
     scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
@@ -187,7 +187,7 @@ fn what_an_opaque_fill_covers_is_not_drawn() {
     );
 
     // Une zone qui dépasse de l'aplat : tout est tiré.
-    scene.done();
+    settle(&mut scene);
     scene.damage(LayerId(1), Rect::new(10, 30, 30, 10)).unwrap();
     assert_eq!(scene.frame().passes[0].draws.len(), 3);
 }
@@ -199,7 +199,7 @@ fn a_fill_that_lets_something_through_hides_nothing() {
         let mut fill = layer(2, Rect::new(20, 20, 100, 60), Content::Fill(color));
         fill.opacity = opacity;
         scene.push(fill).unwrap();
-        scene.done();
+        settle(&mut scene);
         scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
         assert_eq!(
             scene.frame().passes[0].draws.len(),
@@ -216,7 +216,7 @@ fn a_fill_that_lets_something_through_hides_nothing() {
             Content::Surface(SurfaceId(2)),
         ))
         .unwrap();
-    scene.done();
+    settle(&mut scene);
     scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
     assert_eq!(scene.frame().passes[0].draws.len(), 2);
 }
@@ -227,7 +227,7 @@ fn an_opaque_glass_hides_what_is_under_it_and_blurs_nothing() {
     let mut glass = layer(2, Rect::new(20, 20, 100, 60), Content::Fill(0xFF20_4060));
     glass.material = Material::Blur;
     scene.push(glass).unwrap();
-    scene.done();
+    settle(&mut scene);
     scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
     let frame = scene.frame();
     // Le verre touché est entier dans la passe ; son flou ne se verrait pas.
@@ -244,7 +244,7 @@ fn of_two_opaque_fills_only_the_upper_one_is_drawn() {
             .push(layer(id, Rect::new(20, 20, 100, 60), Content::Fill(color)))
             .unwrap();
     }
-    scene.done();
+    settle(&mut scene);
     scene.damage(LayerId(1), Rect::new(30, 30, 10, 10)).unwrap();
     let sources: Vec<Source> = scene.frame().passes[0]
         .draws
@@ -252,4 +252,10 @@ fn of_two_opaque_fills_only_the_upper_one_is_drawn() {
         .map(|d| d.source)
         .collect();
     assert_eq!(sources, [Source::Fill(0xFF60_4020)]);
+}
+
+/// L'image en cours est tenue pour rendue : plus rien n'est abîmé.
+fn settle(scene: &mut Scene) {
+    let _ = scene.frame();
+    scene.done();
 }

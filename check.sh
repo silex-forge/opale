@@ -40,6 +40,10 @@ done
 step "fichiers tiers : sommes de tiers/venus"
 (cd tiers/venus && sha256sum --quiet -c SHA256SUMS) || fail "un fichier de tiers/venus a changé"
 
+step "licences tierces : LICENCES-TIERCES.md à jour"
+outils/licences.sh | diff -q - LICENCES-TIERCES.md >/dev/null \
+    || fail "LICENCES-TIERCES.md ne correspond plus au Cargo.lock : outils/licences.sh > LICENCES-TIERCES.md"
+
 step "format"
 cargo fmt --all --check
 

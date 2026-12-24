@@ -31,7 +31,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
     let system = Layer {
         id: LayerId(2),
         rect,
-        content: Content::Surface(SurfaceId(7)),
+        content: Content::Surface(SurfaceId::system(7)),
         opacity: 255,
         system: true,
         material: Material::None,
@@ -62,7 +62,7 @@ fn nothing_shows_through_a_system_layer() {
     pixels[9] = 0x8000_4000;
     pixels[10] = 0xFF00_FF00;
     let mut carte = FausseCarte::new(16, 16).unwrap();
-    carte.upload(SurfaceId(7), 8, 8, &pixels).unwrap();
+    carte.upload(SurfaceId::system(7), 8, 8, &pixels).unwrap();
     let mut scene = scene_with_a_system_layer(rect);
     render(&mut carte, &scene.frame()).unwrap();
     assert_eq!(
@@ -87,7 +87,12 @@ fn a_system_layer_hides_what_is_behind_even_without_its_pixels() {
         let mut carte = FausseCarte::new(16, 16).unwrap();
         if let Some((w, h)) = surface {
             carte
-                .upload(SurfaceId(7), w, h, &vec![0xFF00_00FF; (w * h) as usize])
+                .upload(
+                    SurfaceId::system(7),
+                    w,
+                    h,
+                    &vec![0xFF00_00FF; (w * h) as usize],
+                )
                 .unwrap();
         }
         let scene = scene_with_a_system_layer(rect);
@@ -370,4 +375,88 @@ fn a_part_of_a_surface_can_be_replaced() {
         carte.update(SurfaceId(9), Rect::new(0, 0, 1, 1), &[0]),
         Err(CarteError::UnknownSurface)
     );
+}
+
+#[test]
+fn applications_cannot_exhaust_the_share_of_the_system() {
+    use opale_rendu::{MAX_SURFACES, SYSTEM_SURFACES};
+    // Écran de 16 × 16 (1 024 octets), budget de 8 192, dont 2 048 gardés
+    // aux surfaces du système.
+    let mut carte = FausseCarte::with_budget(16, 16, 8192).unwrap();
+    carte.set_system_reserve(2048);
+    // Les applications remplissent tout ce qu'elles peuvent : 5 120 octets.
+    for id in 1..=5 {
+        carte.upload(SurfaceId(id), 16, 16, &[0; 256]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(SurfaceId(6), 1, 1, &[0]),
+        Err(CarteError::Budget),
+        "la part du système n'est pas aux applications"
+    );
+    // Le système téléverse encore l'image de son invite.
+    carte
+        .upload(SurfaceId::system(0), 16, 16, &[0; 256])
+        .unwrap();
+    carte
+        .upload(SurfaceId::system(1), 16, 16, &[0; 256])
+        .unwrap();
+    assert_eq!(carte.used(), 8192);
+    // Sa part dépensée, il n'a pas plus que le budget.
+    assert_eq!(
+        carte.upload(SurfaceId::system(2), 1, 1, &[0]),
+        Err(CarteError::Budget)
+    );
+    // Une application qui rend une surface ne reprend que sa part : la
+    // réserve, elle, se reconstitue quand le système rend la sienne.
+    carte.forget(SurfaceId::system(1));
+    assert_eq!(
+        carte.upload(SurfaceId(6), 16, 16, &[0; 256]),
+        Err(CarteError::Budget)
+    );
+    carte.forget(SurfaceId(5));
+    carte.upload(SurfaceId(6), 16, 16, &[0; 256]).unwrap();
+    // Remplacer une surface d'application par plus grand n'entame pas la
+    // réserve non plus.
+    assert_eq!(
+        carte.upload(SurfaceId(6), 16, 17, &[0; 272]),
+        Err(CarteError::Budget)
+    );
+    assert_eq!(carte.surface(SurfaceId(6)), Some((16, 16)));
+
+    // Le système redessine son image : ce qu'il tient de sa réserve ne
+    // grossit pas, et ce qu'il n'en a pas dépensé reste gardé.
+    carte
+        .upload(SurfaceId::system(0), 16, 16, &[1; 256])
+        .unwrap();
+    carte
+        .upload(SurfaceId::system(0), 16, 16, &[2; 256])
+        .unwrap();
+    assert_eq!(
+        carte.upload(SurfaceId(7), 1, 1, &[0]),
+        Err(CarteError::Budget)
+    );
+    carte
+        .upload(SurfaceId::system(1), 16, 16, &[0; 256])
+        .unwrap();
+
+    // Le nombre : les applications n'occupent pas les places du système.
+    let mut carte = FausseCarte::new(4, 4).unwrap();
+    let apps = u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap();
+    for id in 0..apps {
+        carte.upload(SurfaceId(id), 1, 1, &[0]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(SurfaceId(apps), 1, 1, &[0]),
+        Err(CarteError::TooManySurfaces)
+    );
+    for rank in 0..u32::try_from(SYSTEM_SURFACES).unwrap() {
+        carte.upload(SurfaceId::system(rank), 1, 1, &[0]).unwrap();
+    }
+    assert_eq!(
+        carte.upload(SurfaceId::system(99), 1, 1, &[0]),
+        Err(CarteError::TooManySurfaces)
+    );
+    // Remplacer reste permis, carte pleine.
+    carte.upload(SurfaceId(3), 2, 2, &[0; 4]).unwrap();
+    carte.upload(SurfaceId::system(3), 2, 2, &[0; 4]).unwrap();
 }

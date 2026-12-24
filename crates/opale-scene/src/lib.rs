@@ -21,8 +21,16 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+pub mod registre;
+
 /// Nombre maximal de couches (quota de la conception).
 pub const MAX_LAYERS: usize = 64;
+/// Parmi elles, celles que seules des couches du système peuvent occuper :
+/// les applications ne peuvent pas priver le système de ses couches.
+pub const SYSTEM_LAYERS: usize = 8;
+/// Nombre maximal de verres dépolis floutés par image (conception, § 3.5) :
+/// les suivants, de l'arrière vers l'avant, sont tirés sans flou.
+pub const MAX_BLURS: usize = 8;
 /// Nombre maximal de zones abîmées retenues ; au-delà, elles sont fondues
 /// dans leur rectangle englobant.
 pub const MAX_DAMAGE: usize = 16;
@@ -134,6 +142,27 @@ impl Rect {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SurfaceId(pub u32);
 
+impl SurfaceId {
+    /// Le premier identifiant des surfaces du système. Les identifiants
+    /// sont attribués par le service, jamais par un client ([`Registre`]) :
+    /// aucune application ne reçoit un identifiant de cette moitié.
+    ///
+    /// [`Registre`]: crate::registre::Registre
+    pub const SYSTEM: u32 = 0x8000_0000;
+
+    /// La surface du système de ce rang.
+    #[must_use]
+    pub const fn system(rank: u32) -> Self {
+        Self(Self::SYSTEM | rank)
+    }
+
+    /// Cette surface est-elle du système ?
+    #[must_use]
+    pub const fn is_system(self) -> bool {
+        self.0 >= Self::SYSTEM
+    }
+}
+
 /// Identifiant d'une couche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LayerId(pub u32);
@@ -191,6 +220,11 @@ pub enum SceneError {
     UnknownLayer,
     /// Une couche du système ne peut pas être translucide.
     SystemLayerMustBeOpaque,
+    /// Une couche d'application ne montre pas une surface du système, ni
+    /// une couche du système une surface d'application.
+    ForeignSurface,
+    /// La bande de confiance dépasse de l'écran.
+    OutOfScreen,
     /// Une couleur dont un canal dépasse l'alpha.
     NotPremultiplied,
 }
@@ -271,9 +305,16 @@ pub struct Frame {
 #[derive(Debug, Clone)]
 pub struct Scene {
     screen: Rect,
+    /// Là où les couches d'applications se voient : l'écran moins la bande
+    /// de confiance.
+    app_area: Rect,
     background: u32,
     layers: Vec<Layer>,
     damage: Vec<Rect>,
+    /// Compte des dégâts marqués, et sa valeur à la dernière image
+    /// demandée : `done` ne vide que si rien n'a été abîmé depuis.
+    epoch: u64,
+    framed: core::cell::Cell<Option<u64>>,
 }
 
 impl Scene {
@@ -284,9 +325,12 @@ impl Scene {
         let screen = Rect::new(0, 0, width, height);
         let mut scene = Self {
             screen,
+            app_area: screen,
             background: background | 0xFF00_0000,
             layers: Vec::new(),
             damage: Vec::new(),
+            epoch: 0,
+            framed: core::cell::Cell::new(None),
         };
         scene.mark(screen);
         scene
@@ -310,6 +354,76 @@ impl Scene {
         &self.layers
     }
 
+    /// La bande de confiance : les lignes du haut de l'écran où **rien
+    /// d'une application n'est jamais dessiné** — ni couche, ni verre. Seuls
+    /// le fond et les couches du système s'y voient. C'est là que le
+    /// système montre ce qu'aucune application ne peut imiter (par exemple
+    /// la marque qui accompagne une vraie invite de phrase secrète).
+    #[must_use]
+    pub fn trust_band(&self) -> Rect {
+        let rows = u32::try_from(i64::from(self.app_area.y)).unwrap_or(0);
+        Rect::new(0, 0, self.screen.w, rows)
+    }
+
+    /// Pose la bande de confiance : `rows` lignes en haut de l'écran (0 :
+    /// pas de bande). Tout l'écran est à recomposer.
+    pub fn set_trust_band(&mut self, rows: u32) -> Result<(), SceneError> {
+        let top = i32::try_from(rows).map_err(|_| SceneError::OutOfScreen)?;
+        let rest = self
+            .screen
+            .h
+            .checked_sub(rows)
+            .ok_or(SceneError::OutOfScreen)?;
+        self.app_area = Rect::new(0, top, self.screen.w, rest);
+        self.mark(self.screen);
+        Ok(())
+    }
+
+    /// Là où cette couche se voit : dans l'écran ; hors de la bande de
+    /// confiance si elle est d'une application.
+    fn seen(&self, layer: &Layer) -> Rect {
+        let area = if layer.system {
+            self.screen
+        } else {
+            self.app_area
+        };
+        layer.rect.intersect(&area)
+    }
+
+    /// Les verres floutés : les [`MAX_BLURS`] premiers verres visibles, de
+    /// l'arrière vers l'avant. Les autres sont tirés sans flou : le coût
+    /// d'une image ne croît pas avec le nombre de verres qu'une application
+    /// pose.
+    fn frosted(&self) -> Vec<LayerId> {
+        self.layers
+            .iter()
+            .filter(|l| l.material == Material::Blur && l.opacity != 0 && !self.seen(l).is_empty())
+            .take(MAX_BLURS)
+            .map(|l| l.id)
+            .collect()
+    }
+
+    /// Cette couche est-elle un verre flouté ?
+    #[must_use]
+    pub fn is_frosted(&self, id: LayerId) -> bool {
+        self.frosted().contains(&id)
+    }
+
+    /// Après un changement : les verres qui ont gagné ou perdu leur flou
+    /// sont à refaire, même si rien n'a changé chez eux.
+    fn refrost(&mut self, before: &[LayerId]) {
+        let after = self.frosted();
+        let changed: Vec<Rect> = self
+            .layers
+            .iter()
+            .filter(|l| before.contains(&l.id) != after.contains(&l.id))
+            .map(|l| self.seen(l))
+            .collect();
+        for rect in changed {
+            self.mark(rect);
+        }
+    }
+
     /// Quelque chose est à rendre.
     #[must_use]
     pub fn is_damaged(&self) -> bool {
@@ -322,6 +436,7 @@ impl Scene {
         if rect.is_empty() || self.damage.iter().any(|d| d.contains(&rect)) {
             return;
         }
+        self.epoch = self.epoch.wrapping_add(1);
         self.damage.retain(|d| !rect.contains(d));
         if self.damage.len() >= MAX_DAMAGE {
             let all = self.damage.iter().fold(rect, |all, d| all.union(d));
@@ -337,6 +452,11 @@ impl Scene {
             && !premultiplied(color)
         {
             return Err(SceneError::NotPremultiplied);
+        }
+        if let Content::Surface(id) = layer.content
+            && id.is_system() != layer.system
+        {
+            return Err(SceneError::ForeignSurface);
         }
         let translucent_fill = matches!(layer.content, Content::Fill(c) if c < 0xFF00_0000);
         if layer.system
@@ -376,12 +496,18 @@ impl Scene {
     /// d'application reste derrière toutes celles du système.
     pub fn push(&mut self, layer: Layer) -> Result<(), SceneError> {
         Self::check(&layer)?;
-        if self.layers.len() >= MAX_LAYERS {
+        // Une part des couches n'est qu'au système.
+        let apps = self.layers.iter().filter(|l| !l.system).count();
+        let full = self.layers.len() >= MAX_LAYERS
+            || (!layer.system && apps >= MAX_LAYERS.saturating_sub(SYSTEM_LAYERS));
+        if full {
             return Err(SceneError::TooManyLayers);
         }
         if self.layers.iter().any(|l| l.id == layer.id) {
             return Err(SceneError::DuplicateLayer);
         }
+        // Une couche neuve se place devant celles de sa sorte : un verre
+        // neuf est le dernier des verres, il ne change le flou d'aucun autre.
         self.place(layer);
         self.mark(layer.rect);
         Ok(())
@@ -389,8 +515,10 @@ impl Scene {
 
     /// Retire une couche.
     pub fn remove(&mut self, id: LayerId) -> Result<Layer, SceneError> {
+        let frosted = self.frosted();
         let layer = self.layers.remove(self.position(id)?);
         self.mark(layer.rect);
+        self.refrost(&frosted);
         Ok(layer)
     }
 
@@ -402,6 +530,7 @@ impl Scene {
         change: impl FnOnce(&mut Layer),
     ) -> Result<Layer, SceneError> {
         let position = self.position(id)?;
+        let frosted = self.frosted();
         let slot = self
             .layers
             .get_mut(position)
@@ -414,6 +543,7 @@ impl Scene {
         if after != before {
             self.mark(before.rect);
             self.mark(after.rect);
+            self.refrost(&frosted);
         }
         Ok(before)
     }
@@ -443,10 +573,12 @@ impl Scene {
     /// d'application ne passe jamais devant une couche du système.
     pub fn raise(&mut self, id: LayerId) -> Result<(), SceneError> {
         let position = self.position(id)?;
+        let frosted = self.frosted();
         let layer = self.layers.remove(position);
         self.place(layer);
         if self.layers.get(position).map(|l| l.id) != Some(id) {
             self.mark(layer.rect);
+            self.refrost(&frosted);
         }
         Ok(())
     }
@@ -475,6 +607,7 @@ impl Scene {
     /// carte n'a pas pu rendre est redonnée telle quelle, rien n'est perdu.
     #[must_use]
     pub fn frame(&self) -> Frame {
+        self.framed.set(Some(self.epoch));
         let passes = self
             .zones()
             .iter()
@@ -489,7 +622,13 @@ impl Scene {
 
     /// L'image a été rendue et montrée : plus rien n'est abîmé.
     pub fn done(&mut self) {
-        self.damage.clear();
+        // Un dégât marqué depuis la dernière image demandée n'est dans
+        // aucune image rendue : tout est gardé (l'image suivante refera
+        // aussi les anciennes zones, ce qui est sans dommage). Sans image
+        // demandée, rien n'a pu être rendu non plus.
+        if self.framed.take() == Some(self.epoch) {
+            self.damage.clear();
+        }
     }
 
     /// Les zones à recomposer : les zones abîmées, élargies pour qu'un verre
@@ -499,12 +638,12 @@ impl Scene {
     /// lirait des pixels déjà floutés).
     fn zones(&self) -> Vec<Rect> {
         let mut zones = self.damage.clone();
+        let frosted = self.frosted();
         let glasses: Vec<Rect> = self
             .layers
             .iter()
-            .filter(|l| l.material == Material::Blur && l.opacity != 0)
-            .map(|l| l.rect.intersect(&self.screen))
-            .filter(|r| !r.is_empty())
+            .filter(|l| frosted.contains(&l.id))
+            .map(|l| self.seen(l))
             .collect();
         // Chaque tour fond des zones ou en agrandit une, dans l'écran : la
         // boucle finit.
@@ -564,20 +703,24 @@ impl Scene {
         let cover = self.layers.iter().rposition(|l| {
             l.opacity == u8::MAX
                 && matches!(l.content, Content::Fill(c) if c >= 0xFF00_0000)
-                && l.rect.contains(clip)
+                && self.seen(l).contains(clip)
         });
+        let frosted = self.frosted();
         for (rank, layer) in self.layers.iter().enumerate() {
             if cover.is_some_and(|cover| rank < cover) {
                 continue;
             }
-            let dst = layer.rect.intersect(clip);
+            let seen = self.seen(layer);
+            let dst = seen.intersect(clip);
             if dst.is_empty() || layer.opacity == 0 {
                 continue;
             }
-            if layer.material == Material::Blur && cover != Some(rank) {
-                // La passe contient tout le verre ([`Scene::zones`]).
+            if frosted.contains(&layer.id) && cover != Some(rank) {
+                // La passe contient tout le verre ([`Scene::zones`]) ; le
+                // verre d'une application ne lit ni n'écrit la bande de
+                // confiance.
                 draws.push(Draw {
-                    dst: layer.rect.intersect(&self.screen),
+                    dst: seen,
                     source: Source::Blur,
                     system: false,
                 });
@@ -852,7 +995,8 @@ mod tests {
         assert_eq!(scene.layers()[0], system);
         assert!(!scene.is_damaged());
         assert_eq!(scene.push(system), Err(SceneError::DuplicateLayer));
-        for i in 2..=u32::try_from(MAX_LAYERS).unwrap() {
+        // Les applications n'ont pas la part du système.
+        for i in 2..=u32::try_from(MAX_LAYERS - SYSTEM_LAYERS + 1).unwrap() {
             scene.push(fill(i, rect, 0xFF00_0000)).unwrap();
         }
         assert_eq!(

@@ -302,7 +302,16 @@ fn main() -> ExitCode {
     let command = args.next().unwrap_or_default();
     let dir = std::path::absolute("target/opale-banc")
         .unwrap_or_else(|_| PathBuf::from("target/opale-banc"));
-    let scenes = args.next().and_then(|n| n.parse().ok()).unwrap_or(SCENES);
+    // Un nombre de scènes illisible ou nul ne prouverait rien : refusé,
+    // plutôt que remplacé en silence ou « réussi » sans un pixel comparé.
+    let scenes = match args.next().map(|n| n.parse::<u64>()) {
+        None => SCENES,
+        Some(Ok(n)) if n > 0 => n,
+        Some(_) => {
+            eprintln!("opale-banc : le nombre de scènes est un entier d'au moins 1");
+            return ExitCode::from(2);
+        }
+    };
     let outcome = match command.as_str() {
         "triangle" => triangle(&dir),
         "composition" => composition(&dir, scenes),

@@ -34,7 +34,7 @@ fn settled(layers: &[Layer]) -> Scene {
         scene.push(*l).unwrap();
     }
     assert_eq!(scene.frame().passes.len(), 1);
-    scene.done();
+    settle(&mut scene);
     scene
 }
 
@@ -176,7 +176,7 @@ fn an_invisible_glass_blurs_nothing() {
         layer(2, GLASS, Material::Blur),
     ]);
     scene.set_opacity(LayerId(2), 0).unwrap();
-    scene.done();
+    settle(&mut scene);
     scene.damage(LayerId(1), Rect::new(20, 20, 1, 1)).unwrap();
     let frame = scene.frame();
     assert_eq!(frame.passes[0].clip, Rect::new(20, 20, 1, 1));
@@ -210,11 +210,11 @@ fn a_system_layer_takes_no_material() {
     let mut scene = Scene::new(64, 64, 0xFF00_0000);
     let mut system = layer(1, GLASS, Material::Blur);
     system.system = true;
-    system.content = Content::Surface(SurfaceId(1));
+    system.content = Content::Surface(SurfaceId::system(1));
     assert_eq!(scene.push(system), Err(SceneError::SystemLayerMustBeOpaque));
     system.material = Material::None;
     scene.push(system).unwrap();
-    scene.done();
+    settle(&mut scene);
     assert_eq!(
         scene.set_material(LayerId(1), Material::Blur),
         Err(SceneError::SystemLayerMustBeOpaque)
@@ -254,7 +254,7 @@ fn every_blur_of_a_frame_is_whole_and_inside_its_pass() {
                 glasses.push(rect.intersect(&scene.screen()));
             }
         }
-        scene.done();
+        settle(&mut scene);
         for _ in 0..4 {
             let id = LayerId(next(6).cast_unsigned());
             scene
@@ -297,4 +297,10 @@ fn every_blur_of_a_frame_is_whole_and_inside_its_pass() {
             assert!(blurred <= 1, "verre {glass:?} flouté {blurred} fois");
         }
     }
+}
+
+/// L'image en cours est tenue pour rendue : plus rien n'est abîmé.
+fn settle(scene: &mut Scene) {
+    let _ = scene.frame();
+    scene.done();
 }

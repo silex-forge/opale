@@ -1,4 +1,7 @@
-/* Flux de l'essai de référence : écrit dans un tampon, poignée = identifiant. */
+/* Flux de l'essai de référence, côté pilote : écrit dans un tampon, poignée
+ * = identifiant. Écrit pour Opale (MIT OR Apache-2.0) ; rien n'y est copié de
+ * Mesa : seuls les noms de fonctions et de types sont ceux qu'attendent les
+ * encodeurs engendrés par vn_protocol.py (interface, non code). */
 #ifndef VN_CS_H
 #define VN_CS_H
 #include <assert.h>

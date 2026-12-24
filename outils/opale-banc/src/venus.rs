@@ -244,4 +244,8 @@ impl Transport for Session {
     fn wait(&mut self, micros: u32) {
         std::thread::sleep(Duration::from_micros(u64::from(micros)));
     }
+
+    fn now(&mut self) -> u64 {
+        opale_venus::session::Carrier::now(&mut self.port)
+    }
 }

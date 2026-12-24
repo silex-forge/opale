@@ -10,7 +10,11 @@ fn layer(id: u32, system: bool) -> Layer {
     Layer {
         id: LayerId(id),
         rect: Rect::new(0, 0, 8, 8),
-        content: Content::Surface(SurfaceId(id)),
+        content: Content::Surface(if system {
+            SurfaceId::system(id)
+        } else {
+            SurfaceId(id)
+        }),
         opacity: 255,
         system,
         material: Material::None,
@@ -50,7 +54,7 @@ fn raising_a_layer_that_is_already_in_front_of_its_kind_damages_nothing() {
     let mut scene = Scene::new(16, 16, 0);
     scene.push(layer(1, false)).unwrap();
     scene.push(layer(100, true)).unwrap();
-    scene.done();
+    settle(&mut scene);
     scene.raise(LayerId(1)).unwrap();
     scene.raise(LayerId(100)).unwrap();
     assert!(!scene.is_damaged());
@@ -75,7 +79,13 @@ fn damage_is_kept_until_the_frame_is_done() {
     // L'image n'a pas été rendue (la carte a échoué) : elle est redonnée.
     assert!(scene.is_damaged());
     assert_eq!(scene.frame(), first);
-    scene.done();
+    settle(&mut scene);
     assert!(!scene.is_damaged());
     assert!(scene.frame().passes.is_empty());
+}
+
+/// L'image en cours est tenue pour rendue : plus rien n'est abîmé.
+fn settle(scene: &mut Scene) {
+    let _ = scene.frame();
+    scene.done();
 }

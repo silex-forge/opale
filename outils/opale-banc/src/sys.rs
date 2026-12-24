@@ -195,7 +195,11 @@ impl Mapping {
     /// fait de même pour ses propres projections.
     fn flush(&self, offset: usize, len: usize) {
         const LINE: usize = 64;
-        if !self.card {
+        // `OPALE_SANS_PURGE=1` : expérience de contrôle seulement, pour
+        // mesurer ce que la purge corrige (README, « Le banc »).
+        static WITHOUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let without = *WITHOUT.get_or_init(|| std::env::var_os("OPALE_SANS_PURGE").is_some());
+        if !self.card || without {
             return;
         }
         let start = offset - offset % LINE;

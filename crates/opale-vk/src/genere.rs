@@ -4898,6 +4898,7 @@ pub fn vk_allocate_command_buffers_reply(dec: &mut Decoder<'_>, p_command_buffer
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_command_buffers.len())?;
+    if count != p_command_buffers.len() { return Err(DecodeError::Count); }
     for value in p_command_buffers.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
@@ -4927,6 +4928,7 @@ pub fn vk_allocate_descriptor_sets_reply(dec: &mut Decoder<'_>, p_descriptor_set
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_descriptor_sets.len())?;
+    if count != p_descriptor_sets.len() { return Err(DecodeError::Count); }
     for value in p_descriptor_sets.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
@@ -5430,6 +5432,7 @@ pub fn vk_create_graphics_pipelines_reply(dec: &mut Decoder<'_>, p_pipelines: &m
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_pipelines.len())?;
+    if count != p_pipelines.len() { return Err(DecodeError::Count); }
     for value in p_pipelines.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
@@ -5933,7 +5936,7 @@ pub fn vk_enumerate_physical_devices_reply(dec: &mut Decoder<'_>, p_physical_dev
     *p_physical_device_count = dec.u32()?;
     if u64::from(*p_physical_device_count) > MAX_REPLY_COUNT { return Err(DecodeError::Count); }
     let count = dec.array_size(p_physical_devices.len())?;
-    if count != 0 && u64::try_from(count) != Ok(u64::from(*p_physical_device_count)) { return Err(DecodeError::Count); }
+    if !p_physical_devices.is_empty() && u64::try_from(count) != Ok(u64::from(*p_physical_device_count)) { return Err(DecodeError::Count); }
     for value in p_physical_devices.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
@@ -6131,7 +6134,7 @@ pub fn vk_get_physical_device_queue_family_properties_reply(dec: &mut Decoder<'_
     *p_queue_family_property_count = dec.u32()?;
     if u64::from(*p_queue_family_property_count) > MAX_REPLY_COUNT { return Err(DecodeError::Count); }
     let count = dec.array_size(p_queue_family_properties.len())?;
-    if count != 0 && u64::try_from(count) != Ok(u64::from(*p_queue_family_property_count)) { return Err(DecodeError::Count); }
+    if !p_queue_family_properties.is_empty() && u64::try_from(count) != Ok(u64::from(*p_queue_family_property_count)) { return Err(DecodeError::Count); }
     for value in p_queue_family_properties.iter_mut().take(count) { value.decode(dec)?; }
     Ok(())
 }

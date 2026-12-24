@@ -19,8 +19,9 @@ pub const FILL: u32 = 0xFFFF_8000;
 const MAX_DEVICES: u32 = 8;
 const MAX_FAMILIES: u32 = 16;
 const MAX_ALLOCATION: u64 = 64 << 20;
-/// Essais de lecture de la barrière, espacés de 5 ms : 30 s en tout.
-const FENCE_TRIES: u32 = 6000;
+/// Échéance de l'attente de la barrière, à l'horloge (au pire : elle, plus
+/// la lecture en cours, elle-même bornée par le délai de la prise).
+const FENCE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// L'image de référence : le triangle dont les sommets sont ceux que le
 /// nuanceur `sommet-triangle` calcule (`opale_nuanceur::nuanceurs::TRIANGLE`,
@@ -744,6 +745,34 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
             &regions,
         )
     })?;
+    // La barrière levée ne rend pas les écritures de la carte visibles à
+    // l'hôte (spécification Vulkan, « Fences », note) : une barrière de
+    // mémoire vers la lecture par l'hôte le fait.
+    let barriers = [VkBufferMemoryBarrier {
+        src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+        dst_access_mask: VK_ACCESS_HOST_READ_BIT,
+        src_queue_family_index: u32::MAX,
+        dst_queue_family_index: u32::MAX,
+        buffer,
+        offset: 0,
+        size: u64::MAX,
+    }];
+    s.run("vkCmdPipelineBarrier", |e, f| {
+        vk_cmd_pipeline_barrier(
+            e,
+            f,
+            commands,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT,
+            0,
+            0,
+            &[],
+            1,
+            &barriers,
+            0,
+            &[],
+        )
+    })?;
     let result = s.call(
         "vkEndCommandBuffer",
         |e, f| vk_end_command_buffer(e, f, commands),
@@ -773,7 +802,9 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         vk_queue_submit_reply,
     )?;
     ok("vkQueueSubmit", result)?;
-    let mut tries = 0;
+    // L'échéance est à l'horloge : compter les essais ne bornerait rien,
+    // chaque lecture de la barrière pouvant elle-même durer.
+    let start = std::time::Instant::now();
     loop {
         let status = s.call(
             "vkGetFenceStatus",
@@ -788,9 +819,10 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
                 "vkGetFenceStatus : l'hôte répond {status} (VkResult)"
             ));
         }
-        tries += 1;
-        if tries > FENCE_TRIES {
-            return Err("la carte n'a pas fini le rendu en 30 s".to_owned());
+        if start.elapsed() > FENCE_DEADLINE {
+            return Err(format!(
+                "la carte n'a pas fini le rendu en {FENCE_DEADLINE:?}"
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }

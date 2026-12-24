@@ -30,6 +30,36 @@ use opale_scene::{Draw, Frame, Rect, Source, SurfaceId};
 
 /// Nombre maximal de surfaces qu'une carte garde (quota de la conception).
 pub const MAX_SURFACES: usize = 64;
+/// Parmi elles, celles que seules des surfaces du système peuvent occuper
+/// ([`SurfaceId::is_system`]) : des applications ne peuvent pas en priver le
+/// système.
+pub const SYSTEM_SURFACES: usize = 8;
+/// Une surface neuve a-t-elle sa place ? Les applications ne tiennent
+/// jamais plus de [`MAX_SURFACES`] − [`SYSTEM_SURFACES`] surfaces, la carte
+/// jamais plus de [`MAX_SURFACES`] : `apps` et `total` sont les comptes
+/// d'avant. (Règle commune aux cartes.)
+pub fn seat(id: SurfaceId, apps: usize, total: usize) -> Result<(), CarteError> {
+    let full = total >= MAX_SURFACES
+        || (!id.is_system() && apps >= MAX_SURFACES.saturating_sub(SYSTEM_SURFACES));
+    if full {
+        return Err(CarteError::TooManySurfaces);
+    }
+    Ok(())
+}
+
+/// Les octets de carte qu'une surface peut encore prendre : ce qui reste
+/// du budget, moins — pour une application — ce que le système n'a pas
+/// encore dépensé de sa réserve. (Règle commune aux cartes.)
+#[must_use]
+pub fn room(id: SurfaceId, budget: u64, used: u64, system_used: u64, reserve: u64) -> u64 {
+    let kept = if id.is_system() {
+        0
+    } else {
+        reserve.saturating_sub(system_used)
+    };
+    budget.saturating_sub(used).saturating_sub(kept)
+}
+
 /// Côté maximal d'une surface ou de l'écran, en pixels (celui de la
 /// conception ; une carte applique en plus sa propre limite).
 pub const MAX_SIDE: u32 = 16_384;
@@ -105,6 +135,12 @@ pub enum CarteError {
     Device,
     /// Le budget de mémoire de carte est épuisé.
     Budget,
+    /// La carte est perdue : une commande est restée sans réponse dans son
+    /// délai, ou sa réponse était illisible ; l'état de la carte n'est plus
+    /// connu. C'est définitif : plus aucune commande ne part, il faut
+    /// détruire le contexte et en ouvrir un autre, ou se replier sur le
+    /// rendu par le processeur.
+    Lost,
 }
 
 /// Ce qu'Opale demande à une carte.
@@ -333,6 +369,9 @@ pub struct FausseCarte {
     counters: Counters,
     budget: u64,
     used: u64,
+    /// La part du budget gardée au système, et ce qu'il en tient.
+    reserve: u64,
+    system_used: u64,
 }
 
 /// Octets de carte d'une image de ce nombre de pixels.
@@ -393,7 +432,15 @@ impl FausseCarte {
             counters: Counters::default(),
             budget,
             used: bytes(count),
+            reserve: 0,
+            system_used: 0,
         })
+    }
+
+    /// Garde aux surfaces du système ([`SurfaceId::is_system`]) une part
+    /// du budget que les surfaces d'applications ne peuvent pas entamer.
+    pub fn set_system_reserve(&mut self, bytes: u64) {
+        self.reserve = bytes;
     }
 
     /// Octets de carte tenus : écran et surfaces.
@@ -511,18 +558,31 @@ impl Carte for FausseCarte {
             return Err(CarteError::Size);
         }
         let old = self.textures.get(&id.0).map(|t| bytes(t.pixels.len()));
-        if old.is_none() && self.textures.len() >= MAX_SURFACES {
-            return Err(CarteError::TooManySurfaces);
+        if old.is_none() {
+            let apps = self
+                .textures
+                .keys()
+                .filter(|k| !SurfaceId(**k).is_system())
+                .count();
+            seat(id, apps, self.textures.len())?;
         }
         // Remplacer une surface rend d'abord ce qu'elle tenait.
-        let used = self
-            .used
-            .saturating_sub(old.unwrap_or(0))
-            .saturating_add(bytes(pixels.len()));
-        if used > self.budget {
+        let (freed, new) = (old.unwrap_or(0), bytes(pixels.len()));
+        let system = if id.is_system() { freed } else { 0 };
+        let left = room(
+            id,
+            self.budget,
+            self.used.saturating_sub(freed),
+            self.system_used.saturating_sub(system),
+            self.reserve,
+        );
+        if new > left {
             return Err(CarteError::Budget);
         }
-        self.used = used;
+        self.used = self.used.saturating_sub(freed).saturating_add(new);
+        if id.is_system() {
+            self.system_used = self.system_used.saturating_sub(freed).saturating_add(new);
+        }
         self.textures.insert(
             id.0,
             Texture {
@@ -565,7 +625,11 @@ impl Carte for FausseCarte {
 
     fn forget(&mut self, id: SurfaceId) {
         if let Some(texture) = self.textures.remove(&id.0) {
-            self.used = self.used.saturating_sub(bytes(texture.pixels.len()));
+            let freed = bytes(texture.pixels.len());
+            self.used = self.used.saturating_sub(freed);
+            if id.is_system() {
+                self.system_used = self.system_used.saturating_sub(freed);
+            }
         }
     }
 
@@ -737,7 +801,7 @@ mod tests {
     #[test]
     fn the_card_keeps_a_bounded_number_of_surfaces() {
         let mut carte = FausseCarte::new(1, 1).unwrap();
-        for i in 0..u32::try_from(MAX_SURFACES).unwrap() {
+        for i in 0..u32::try_from(MAX_SURFACES - SYSTEM_SURFACES).unwrap() {
             carte.upload(SurfaceId(i), 1, 1, &[0]).unwrap();
         }
         assert_eq!(
