@@ -4,10 +4,14 @@
 # jamais livrés.
 [workspace]
 resolver = "3"
+# Ce qui tourne sur Silex a son espace de travail (`silex/`) : il dépend de
+# Quartz et de Basalte.
+exclude = ["silex"]
 members = [
     "crates/opale-nuanceur",
     "crates/opale-rendu",
     "crates/opale-scene",
+    "crates/opale-silex",
     "crates/opale-venus",
     "crates/opale-vulkan",
     "crates/opale-vk",
@@ -17,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.3"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"
@@ -29,6 +33,7 @@ publish = false
 opale-nuanceur = { path = "crates/opale-nuanceur" }
 opale-rendu = { path = "crates/opale-rendu" }
 opale-scene = { path = "crates/opale-scene" }
+opale-silex = { path = "crates/opale-silex" }
 opale-venus = { path = "crates/opale-venus" }
 opale-vk = { path = "crates/opale-vk" }
 opale-vulkan = { path = "crates/opale-vulkan" }

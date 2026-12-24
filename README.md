@@ -75,6 +75,8 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 | `crates/opale-rendu` | le planificateur (`render`) derrière le trait `Carte`, la liste fermée des tirages (`Aplat`, `Couche`), et `FausseCarte`, la carte logicielle de référence. `alloc` | oui |
 | `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, six pipelines, budget de mémoire, remise en ordre après un refus de l'hôte, carte perdue après une commande sans réponse | oui (`alloc`) |
 | `crates/opale-venus` | transport de Venus : jeu de capacités jugé (`capset`), anneau de commandes en mémoire partagée face à un hôte hostile (`ring`), derrière le trait `Shared`. Aucune allocation, aucun `unsafe` | oui |
+| `crates/opale-silex` | ce qu'Opale fait sur Silex, hors de ce qui touche le noyau : le porteur des commandes Venus au-dessus du pilote graphique (`porteur`), la première image (`premiere`), et le protocole provisoire qui la demande (`image`). `alloc` | oui |
+| `silex/` | ce qui tourne sur Silex, dans un espace de travail à part (il dépend de Quartz et de Basalte) : `opaled`, le service de rendu, et `opale-presente`, le détenteur de l'écran du banc. `unsafe` seulement dans `opaled/src/partage.rs` (mémoire partagée) et aux points d'entrée | cible nue |
 | `outils/opale-banc` | banc de l'hôte : protocole vtest, session Venus, premier triangle. `std` et `libc` ; le seul `unsafe` du dépôt, dans son module `sys` | non |
 | `outils/opale-essai` | scènes au hasard et composition de référence, communes aux essais d'`opale-rendu` et au banc. Hôte, dépendance d'essai | non |
 | `outils/opale-gen` | générateur d'`opale-vk` : lecteur XML minimal, registre, émission. Hôte, aucune dépendance | non |
@@ -1002,6 +1004,77 @@ réponse qui annonce N entrées sans en porter aucune était admise même pour
 qui les attendait (refusée désormais, comme un tableau de poignées plus
 court que demandé).
 
+## La première image sur Silex
+
+Depuis la 0.8.0, Opale rend une image **sur Silex**, par le chemin
+complet : `opaled` (service de Silex) → protocole de l'accélération du
+pilote graphique de Quartz (`quartz_wire::accel`) → virtio-gpu → Venus chez
+l'hôte → la carte de l'hôte, et retour.
+
+```
+presente ──(1) image ? + mémoire──▶ opaled ──(2) bonjour, blobs, anneau──▶ quartz-gpud ──▶ carte
+   ▲                                   │   (3) commandes Venus : anneau dans un blob partagé avec l'hôte
+   │                                   │   (4) relecture de l'écran rendu
+   └──(5) pixels dans la mémoire──────┘
+presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)──▶ quartz-gpud
+```
+
+- **`opaled` n'a pas l'écran.** Le pilote ne donne l'accélération qu'au
+  service que son manifeste nomme, et lui refuse l'écran ; l'écran est à
+  un autre (`presente` sur le banc, Jaspe demain). L'image passe donc de
+  l'un à l'autre par une mémoire que le détenteur de l'écran paie et
+  confie (`opale_silex::image`, **provisoire** : une demande, une issue).
+- **256 octets suffisent hors de l'anneau.** Seules la déclaration de
+  l'anneau (`vkCreateRingMESA`) et ses réveils passent par un message au
+  pilote ; toutes les autres commandes sont écrites dans un anneau de
+  128 Kio, dans un blob que l'hôte lit directement (`porteur`).
+- **Tout est jugé** : taille exacte et droits de chaque poignée de blob,
+  taille et droits de la mémoire du client, états et délais du pilote. Un
+  refus est rendu à qui a demandé l'image ; il ne tue pas le service.
+- **Sans accélération**, `opaled` le dit et `presente` compose la même
+  image par la carte logicielle : l'écran est identique, au pixel.
+
+### Construire et jouer
+
+```
+silex/lier.sh <arbre de Quartz>      # celui qui a rapporté Basalte
+silex/construire.sh                  # opaled, opale-presente (cible nue)
+cargo run --release -p opale-banc -- premiere   # la référence, sur l'hôte
+```
+
+Dans l'arbre de Quartz (branche de l'accélération) :
+
+```
+QUARTZ_OPALE=<opale>/silex/target/x86_64-unknown-none/release scripts/services.sh opale
+QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
+    python3 scripts/essai-pilotes.py target/essai/opale/esp <dossier> gpu-opale
+```
+
+### Ce qui est prouvé (2026-12-24, QEMU avec Venus, une machine)
+
+- `gpu-opale` : l'écran de Silex, capturé, est **identique au pixel**
+  (1 024 000 pixels) à l'image que le banc de l'hôte fait rendre par la
+  carte de la machine (`opale-banc premiere`), elle-même identique à la
+  référence calculée sans carte ; environ 180 commandes Venus (le compte
+  varie avec les attentes), toutes par l'anneau
+  sauf sa déclaration.
+- `gpu-opale-sans` : sur une carte sans accélération, la même capture, par
+  la carte logicielle.
+
+### Ce qui ne l'est pas
+
+- L'image passe par la mémoire du processeur : relue, copiée dans l'image
+  de balayage, présentée par le chemin 2D. Pas de balayage d'un blob, pas
+  de barrière, pas de cadence.
+- Une image, une taille, une session par image ; aucune scène de Jaspe.
+- `opaled` ne vérifie pas que l'hôte rend sur une carte matérielle (le
+  banc de l'hôte, lui, le vérifie).
+- `opaled` sert quiconque tient un point d'appel vers lui, et ne détruit
+  pas ses blobs un à un : la session suivante rend tout.
+- Les services de `silex/` n'ont pas d'essai d'hôte ; leur logique jugée
+  est dans `opale-silex` (porteur, protocole), qui en a.
+- Rien derrière IOMMU, rien sur le matériel réel.
+
 ## Vérifier
 
 ```
@@ -1014,7 +1087,9 @@ Sommes des fichiers tiers, liste des licences tierces à jour
 dépendances (rien de tiers dans le
 produit, pas de `build.rs`), en-têtes (`no_std`, `forbid(unsafe_code)`),
 clippy `-D warnings`, construction pour `x86_64-unknown-none`, essais,
-documentation. Sur une machine partagée, lancer dans un cgroup à mémoire
+documentation ; pour `silex/` : `unsafe` cantonné, format, et clippy et
+construction si le lien vers Quartz est posé (la CI ne l'a pas : elle le
+dit et passe). Sur une machine partagée, lancer dans un cgroup à mémoire
 plafonnée.
 
 Écart avec Grès : la porte commune de Grès (`outils/porte.py`) n'admet pas

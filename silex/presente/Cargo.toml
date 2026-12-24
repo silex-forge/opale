@@ -1,0 +1,26 @@
+[package]
+name = "opale-presente"
+description = "Programme d'essai : le détenteur de l'écran qui demande la première image à opaled et la présente par le chemin 2D"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "opale-presente"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+opale-rendu = { path = "../../crates/opale-rendu" }
+opale-silex = { path = "../../crates/opale-silex" }
+basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
+quartz-fb = { path = "../quartz/crates/quartz-fb" }
+quartz-rt = { path = "../quartz/services/rt" }
+quartz-wire = { path = "../quartz/crates/quartz-wire" }
+
+[lints]
+workspace = true

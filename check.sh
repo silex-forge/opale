@@ -88,11 +88,31 @@ cargo test --workspace --locked
 step "documentation (avertissements refusés)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
+step "silex/ : unsafe seulement dans partage.rs et aux points d'entrée"
+if grep -rnw --include='*.rs' 'unsafe' silex/opaled/src silex/presente/src \
+    | grep -v '^silex/opaled/src/partage.rs:' \
+    | grep -v 'unsafe_code\|unsafe(no_mangle)\|(unsafe { Buffer::new(word) })'; then
+    fail "unsafe dans silex/ hors de partage.rs et des points d'entrée"
+fi
+(cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
+
+# Les services de Silex dépendent de Quartz et de Basalte : construits
+# seulement si `silex/lier.sh <arbre de Quartz>` a posé le lien.
+if [[ -e silex/quartz/services/rt/Cargo.toml ]]; then
+    step "silex/ : clippy et construction (opaled, opale-presente)"
+    silex/construire.sh clippy
+    silex/construire.sh
+else
+    step "silex/ : NON construit (silex/quartz absent : silex/lier.sh <arbre de Quartz>)"
+fi
+
 if [[ "$mode" == "--carte" ]]; then
     step "bout en bout : virgl_test_server --venus et la carte de l'hôte"
     # Triangle, anneau (plein, refus de l'hôte, head menteur) et composition
     # (les scènes au hasard de la carte logicielle), sur la carte de l'hôte.
     cargo run --release -p opale-banc --locked -- tout
+    # La première image de Silex, rendue ici : la référence de sa capture.
+    cargo run --release -p opale-banc --locked -- premiere
 fi
 
 printf '\nPorte verte.\n'

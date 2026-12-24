@@ -1,0 +1,28 @@
+[package]
+name = "opaled"
+description = "Service de Silex : le moteur de rendu d'Opale, client de l'accélération du pilote graphique de Quartz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "opaled"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+opale-rendu = { path = "../../crates/opale-rendu" }
+opale-silex = { path = "../../crates/opale-silex" }
+opale-venus = { path = "../../crates/opale-venus" }
+opale-vulkan = { path = "../../crates/opale-vulkan" }
+basalte-manifest = { path = "../quartz/target/basalte/lib/manifest" }
+basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
+quartz-rt = { path = "../quartz/services/rt" }
+quartz-wire = { path = "../quartz/crates/quartz-wire" }
+
+[lints]
+workspace = true

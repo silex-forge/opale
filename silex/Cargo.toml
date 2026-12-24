@@ -1,0 +1,40 @@
+# Ce qui tourne sur Silex : un espace de travail à part, parce qu'il dépend
+# de Quartz (`quartz-rt`, `quartz-wire`) et de Basalte (`basalte-sys`), que
+# le produit `no_std` d'Opale ne connaît pas. Le lien `quartz` (ignoré par
+# git) désigne un arbre de Quartz dont `scripts/basalte.sh` a rapporté
+# Basalte : `silex/lier.sh <arbre de Quartz>` le pose.
+[workspace]
+resolver = "3"
+members = ["opaled", "presente"]
+# Le lien vers Quartz est sous ce dossier : ses crates gardent leur propre
+# espace de travail.
+exclude = ["quartz"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/silex-forge/opale"
+rust-version = "1.96"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+arithmetic_side_effects = "deny"
+indexing_slicing = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true

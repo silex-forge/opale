@@ -1,0 +1,21 @@
+//! Ce qu'Opale fait sur Silex, hors de ce qui touche le noyau.
+//!
+//! - [`porteur`] : le transport des commandes Venus au-dessus du pilote
+//!   graphique de Silex. Le pilote ne sait que créer un blob de mémoire de
+//!   l'hôte, le projeter, et relayer une courte soumission ; tout le flux
+//!   des commandes passe par un anneau posé dans un blob, comme le fait
+//!   Venus sous Linux.
+//! - [`premiere`] : la première image, une surface composée par le
+//!   planificateur, et sa référence calculée sans carte.
+//!
+//! Rien ici n'appelle le noyau : le service `opaled` réalise
+//! [`porteur::Pilote`] par des appels au pilote, et tout le reste s'essaie
+//! sur l'hôte.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod image;
+pub mod porteur;
+pub mod premiere;

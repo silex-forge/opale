@@ -1,0 +1,18 @@
+[package]
+name = "opale-silex"
+description = "Ce qu'Opale fait sur Silex, hors de ce qui touche le noyau : le porteur des commandes Venus au-dessus du pilote graphique, et la première image."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+opale-rendu.workspace = true
+opale-scene.workspace = true
+opale-venus.workspace = true
+opale-vulkan.workspace = true

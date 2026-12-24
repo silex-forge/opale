@@ -203,6 +203,61 @@ fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
 }
 
 /// La charge moyenne de la machine, telle que le noyau la dit.
+/// La première image de Silex, rendue ici par la carte de la machine :
+/// la référence à laquelle la capture de l'écran de Silex est comparée.
+fn premiere(dir: &Path) -> vtest::Result<bool> {
+    use opale_silex::premiere::{compose, reference};
+    const SIZE: (u32, u32) = (1280, 800);
+    println!("opale-banc premiere");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    let outcome = (|| {
+        let mut carte =
+            opale_vulkan::CarteVulkan::new(&mut session, SIZE.0, SIZE.1, 8 << 20, 64 << 20)
+                .map_err(|e| format!("ouverture de la carte : {e:?}"))?;
+        compose(&mut carte).map_err(|e| format!("composition : {e:?}"))?;
+        carte.pixels().map_err(|e| format!("relecture : {e:?}"))
+    })();
+    let pixels: Vec<u32> = match outcome {
+        Ok(pixels) => pixels,
+        Err(e) => return Err(diagnose(&mut serveur, e)),
+    };
+    let expected = reference(SIZE.0, SIZE.1);
+    let mut bytes = format!("P6\n{} {}\n255\n", SIZE.0, SIZE.1).into_bytes();
+    for pixel in &pixels {
+        bytes.extend_from_slice(&pixel.to_be_bytes()[1..]);
+    }
+    let path = dir.join("premiere-1280x800.ppm");
+    std::fs::write(&path, bytes).map_err(|e| format!("{} : {e}", path.display()))?;
+    println!(
+        "  image rendue par la carte de la machine : {}",
+        path.display()
+    );
+    if let Some(at) = pixels.iter().zip(&expected).position(|(a, b)| a != b) {
+        println!(
+            "ÉCHEC : pixel ({}, {}) : {:08x} rendu, {:08x} attendu",
+            at % SIZE.0 as usize,
+            at / SIZE.0 as usize,
+            pixels[at],
+            expected[at]
+        );
+        return Ok(false);
+    }
+    if pixels.len() != expected.len() {
+        println!(
+            "ÉCHEC : {} pixels relus pour {}",
+            pixels.len(),
+            expected.len()
+        );
+        return Ok(false);
+    }
+    println!(
+        "RÉUSSI : {} pixels identiques à la référence calculée sans carte ; {} commandes Venus.",
+        pixels.len(),
+        session.commands()
+    );
+    Ok(true)
+}
+
 fn load() -> String {
     std::fs::read_to_string("/proc/loadavg")
         .ok()
@@ -317,12 +372,13 @@ fn main() -> ExitCode {
         "composition" => composition(&dir, scenes),
         "anneau" => anneau(&dir),
         "cadence" => cadence(&dir),
+        "premiere" => premiere(&dir),
         "tout" => {
             (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)? & cadence(&dir)?))()
         }
         _ => {
             eprintln!(
-                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | tout"
+                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | premiere | tout"
             );
             return ExitCode::from(2);
         }

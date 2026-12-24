@@ -1,5 +1,41 @@
 # Journal des versions d'Opale
 
+## 0.8.0 — 2026-12-24 · « La première image »
+
+Opale rend une image sur Silex, par le chemin complet : service de Silex,
+pilote graphique de Quartz, virtio-gpu, Venus, carte de l'hôte.
+
+- **`opale-silex`** (nouvelle crate, `no_std`, sans `unsafe`) : `porteur`,
+  le `Transport` au-dessus du pilote graphique (trait `Pilote` : créer un
+  blob, soumettre 256 octets, l'heure, une pause) — l'anneau de Venus et la
+  zone de réponse sont deux blobs partagés avec l'hôte, seule la
+  déclaration de l'anneau passe hors de l'anneau ; `premiere`, la première
+  image (une surface au milieu d'un fond uni) et sa référence calculée ;
+  `image`, le protocole **provisoire** par lequel le détenteur de l'écran
+  demande l'image dans une mémoire qu'il confie.
+- **`silex/opaled`** : le service de rendu. Client de
+  `quartz_wire::accel` version 2 (bonjour avec témoin de vie, issues
+  redemandées, blobs dont la poignée est jugée : taille exacte, droits) ;
+  il n'a pas l'écran. Mémoire partagée par mots atomiques et octets
+  volatils, caches chassés pour la mémoire de la carte (`partage.rs`, le
+  seul `unsafe`).
+- **`silex/opale-presente`** : programme d'essai qui tient l'écran par le
+  chemin 2D, demande l'image, la présente ; sans accélération, il compose
+  la même image par la carte logicielle.
+- **`opale-banc premiere`** : la même image rendue par la carte de l'hôte,
+  comparée à la référence calculée, écrite en PPM : la référence de la
+  capture de Silex.
+- **Prouvé** sous QEMU avec Venus (scénarios `gpu-opale` et
+  `gpu-opale-sans` du banc de Quartz) : écran de Silex identique au pixel
+  à la référence, avec et sans accélération ; environ 180 commandes Venus.
+- **Non prouvé** : balayage d'un blob, barrières, cadence, scène de
+  Jaspe, IOMMU, matériel réel (README, « La première image sur Silex »).
+- Porte : `unsafe` de `silex/` cantonné, format, clippy et construction
+  quand le lien vers Quartz est posé ; `--carte` joue `premiere`.
+- TDD : les essais du porteur et du protocole ont précédé les services ;
+  les services eux-mêmes n'ont que les scénarios du banc, écrits avec eux
+  et verts au premier passage (aucun rouge vu sur eux).
+
 ## 0.7.3 — 2026-12-24 · « Le verre qui hérite »
 
 Suite de la relecture de `e3e60e7..e0e009f` (N1 à N4 et M3 fermés ; un

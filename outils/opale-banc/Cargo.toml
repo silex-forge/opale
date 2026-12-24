@@ -23,5 +23,6 @@ opale-nuanceur.workspace = true
 opale-venus.workspace = true
 opale-rendu.workspace = true
 opale-scene.workspace = true
+opale-silex.workspace = true
 opale-vk.workspace = true
 opale-vulkan.workspace = true
