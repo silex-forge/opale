@@ -154,7 +154,9 @@ pub struct Layer {
     pub content: Content,
     /// Opacité : 255, opaque.
     pub opacity: u8,
-    /// Couche du système : toujours opaque (exigence OJ-7).
+    /// Couche du système : toujours opaque et toujours devant les couches
+    /// des applications (exigence OJ-7). Une application ne recouvre jamais
+    /// une fenêtre du système, et ne se voit jamais à travers elle.
     pub system: bool,
 }
 
@@ -217,6 +219,9 @@ pub struct Draw {
     pub dst: Rect,
     /// Source des pixels.
     pub source: Source,
+    /// Tirage d'une couche du système : rien ne doit se voir à travers lui,
+    /// même là où sa surface est transparente ou absente.
+    pub system: bool,
 }
 
 /// Une passe : une zone de l'écran recomposée depuis le fond.
@@ -323,7 +328,26 @@ impl Scene {
             .ok_or(SceneError::UnknownLayer)
     }
 
-    /// Pose une couche devant toutes les autres.
+    /// Nombre de couches d'applications : elles sont toutes derrière les
+    /// couches du système.
+    fn applications(&self) -> usize {
+        self.layers.iter().take_while(|l| !l.system).count()
+    }
+
+    /// Range une couche devant celles de sa sorte : devant tout pour une
+    /// couche du système, devant les applications et derrière le système
+    /// pour les autres.
+    fn place(&mut self, layer: Layer) {
+        let position = if layer.system {
+            self.layers.len()
+        } else {
+            self.applications()
+        };
+        self.layers.insert(position, layer);
+    }
+
+    /// Pose une couche devant les autres couches de sa sorte ; une couche
+    /// d'application reste derrière toutes celles du système.
     pub fn push(&mut self, layer: Layer) -> Result<(), SceneError> {
         Self::check(&layer)?;
         if self.layers.len() >= MAX_LAYERS {
@@ -332,7 +356,7 @@ impl Scene {
         if self.layers.iter().any(|l| l.id == layer.id) {
             return Err(SceneError::DuplicateLayer);
         }
-        self.layers.push(layer);
+        self.place(layer);
         self.mark(layer.rect);
         Ok(())
     }
@@ -383,15 +407,15 @@ impl Scene {
         self.update(id, |layer| layer.content = content).map(|_| ())
     }
 
-    /// Passe une couche devant toutes les autres.
+    /// Passe une couche devant les autres couches de sa sorte. Une couche
+    /// d'application ne passe jamais devant une couche du système.
     pub fn raise(&mut self, id: LayerId) -> Result<(), SceneError> {
         let position = self.position(id)?;
-        if position.checked_add(1) == Some(self.layers.len()) {
-            return Ok(());
-        }
         let layer = self.layers.remove(position);
-        self.layers.push(layer);
-        self.mark(layer.rect);
+        self.place(layer);
+        if self.layers.get(position).map(|l| l.id) != Some(id) {
+            self.mark(layer.rect);
+        }
         Ok(())
     }
 
@@ -412,19 +436,28 @@ impl Scene {
         Ok(())
     }
 
-    /// L'image à rendre : une passe par zone abîmée, puis plus rien n'est
-    /// abîmé. Sans zone abîmée, l'image est vide.
-    pub fn frame(&mut self) -> Frame {
-        let damage = core::mem::take(&mut self.damage);
-        let passes = damage
-            .into_iter()
+    /// L'image à rendre : une passe par zone abîmée. Sans zone abîmée,
+    /// l'image est vide.
+    ///
+    /// Les zones restent abîmées jusqu'à [`Scene::done`] : une image que la
+    /// carte n'a pas pu rendre est redonnée telle quelle, rien n'est perdu.
+    #[must_use]
+    pub fn frame(&self) -> Frame {
+        let passes = self
+            .damage
+            .iter()
             .map(|clip| Pass {
-                clip,
+                clip: *clip,
                 clear: self.background,
-                draws: self.draws(&clip),
+                draws: self.draws(clip),
             })
             .collect();
         Frame { passes }
+    }
+
+    /// L'image a été rendue et montrée : plus rien n'est abîmé.
+    pub fn done(&mut self) {
+        self.damage.clear();
     }
 
     fn draws(&self, clip: &Rect) -> Vec<Draw> {
@@ -447,7 +480,11 @@ impl Scene {
                     opacity: layer.opacity,
                 },
             };
-            draws.push(Draw { dst, source });
+            draws.push(Draw {
+                dst,
+                source,
+                system: layer.system,
+            });
         }
         draws
     }
@@ -456,6 +493,13 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// L'image, rendue sans encombre : plus rien n'est abîmé ensuite.
+    fn take(scene: &mut Scene) -> Frame {
+        let frame = scene.frame();
+        scene.done();
+        frame
+    }
     use alloc::vec;
 
     fn fill(id: u32, rect: Rect, color: u32) -> Layer {
@@ -505,7 +549,7 @@ mod tests {
         let mut scene = Scene::new(100, 50, 0x0012_3456);
         assert_eq!(scene.background(), 0xFF12_3456);
         assert!(scene.is_damaged());
-        let frame = scene.frame();
+        let frame = take(&mut scene);
         assert_eq!(
             frame.passes,
             vec![Pass {
@@ -516,13 +560,13 @@ mod tests {
         );
         // Au repos : une image vide, donc aucun rendu.
         assert!(!scene.is_damaged());
-        assert_eq!(scene.frame(), Frame::default());
+        assert_eq!(take(&mut scene), Frame::default());
     }
 
     #[test]
     fn draws_are_clipped_to_their_pass_and_ordered_back_to_front() {
         let mut scene = Scene::new(100, 100, 0);
-        scene.frame();
+        take(&mut scene);
         scene
             .push(fill(1, Rect::new(10, 10, 30, 30), 0xFF00_00FF))
             .unwrap();
@@ -535,7 +579,7 @@ mod tests {
                 system: false,
             })
             .unwrap();
-        let frame = scene.frame();
+        let frame = take(&mut scene);
         // Deux zones : la première couche, puis la seconde rognée à l'écran.
         assert_eq!(frame.passes.len(), 2);
         let second = &frame.passes[1];
@@ -545,7 +589,8 @@ mod tests {
             vec![
                 Draw {
                     dst: Rect::new(10, 20, 10, 20),
-                    source: Source::Fill(0xFF00_00FF)
+                    source: Source::Fill(0xFF00_00FF),
+                    system: false
                 },
                 Draw {
                     dst: Rect::new(0, 20, 20, 80),
@@ -556,6 +601,7 @@ mod tests {
                         y: 0,
                         opacity: 128
                     },
+                    system: false
                 },
             ]
         );
@@ -567,11 +613,11 @@ mod tests {
         scene
             .push(fill(1, Rect::new(0, 0, 10, 10), 0xFF11_1111))
             .unwrap();
-        scene.frame();
+        take(&mut scene);
         scene
             .set_rect(LayerId(1), Rect::new(50, 50, 10, 10))
             .unwrap();
-        let clips: Vec<Rect> = scene.frame().passes.iter().map(|p| p.clip).collect();
+        let clips: Vec<Rect> = take(&mut scene).passes.iter().map(|p| p.clip).collect();
         assert_eq!(clips, [Rect::new(0, 0, 10, 10), Rect::new(50, 50, 10, 10)]);
         // Le même rectangle : rien n'a changé, rien n'est abîmé.
         scene
@@ -580,12 +626,12 @@ mod tests {
         assert!(!scene.is_damaged());
         // Une zone de la couche, dans son repère, rognée à la couche.
         scene.damage(LayerId(1), Rect::new(8, -4, 10, 10)).unwrap();
-        assert_eq!(scene.frame().passes[0].clip, Rect::new(58, 50, 2, 6));
+        assert_eq!(take(&mut scene).passes[0].clip, Rect::new(58, 50, 2, 6));
         // Hors de l'écran : rien.
         scene
             .set_rect(LayerId(1), Rect::new(500, 500, 10, 10))
             .unwrap();
-        scene.frame();
+        take(&mut scene);
         scene.damage(LayerId(1), Rect::new(0, 0, 10, 10)).unwrap();
         assert!(!scene.is_damaged());
     }
@@ -599,14 +645,14 @@ mod tests {
         scene
             .push(fill(2, Rect::new(5, 5, 10, 10), 0xFF22_2222))
             .unwrap();
-        scene.frame();
+        take(&mut scene);
         scene.raise(LayerId(2)).unwrap();
         assert!(!scene.is_damaged(), "déjà devant");
         scene.raise(LayerId(1)).unwrap();
         assert_eq!(scene.layers().last().unwrap().id, LayerId(1));
-        assert_eq!(scene.frame().passes[0].clip, Rect::new(0, 0, 10, 10));
+        assert_eq!(take(&mut scene).passes[0].clip, Rect::new(0, 0, 10, 10));
         assert_eq!(scene.remove(LayerId(2)).unwrap().id, LayerId(2));
-        assert_eq!(scene.frame().passes[0].clip, Rect::new(5, 5, 10, 10));
+        assert_eq!(take(&mut scene).passes[0].clip, Rect::new(5, 5, 10, 10));
         assert_eq!(scene.remove(LayerId(2)), Err(SceneError::UnknownLayer));
         assert_eq!(scene.raise(LayerId(9)), Err(SceneError::UnknownLayer));
         assert_eq!(
@@ -622,7 +668,7 @@ mod tests {
     #[test]
     fn many_damaged_zones_collapse_into_their_bounding_box() {
         let mut scene = Scene::new(1000, 10, 0);
-        scene.frame();
+        take(&mut scene);
         for i in 0..=MAX_DAMAGE {
             let x = i32::try_from(i).unwrap() * 20;
             scene
@@ -633,7 +679,7 @@ mod tests {
                 ))
                 .unwrap();
         }
-        let frame = scene.frame();
+        let frame = take(&mut scene);
         assert_eq!(frame.passes.len(), 1);
         assert_eq!(frame.passes[0].clip, Rect::new(0, 0, 325, 5));
         assert_eq!(frame.passes[0].draws.len(), MAX_DAMAGE + 1);
@@ -641,10 +687,10 @@ mod tests {
         // en couvre d'autres les remplace.
         scene.set_opacity(LayerId(0), 200).unwrap();
         scene.set_opacity(LayerId(0), 100).unwrap();
-        assert_eq!(scene.frame().passes.len(), 1);
+        assert_eq!(take(&mut scene).passes.len(), 1);
         scene.set_opacity(LayerId(0), 50).unwrap();
         scene.set_rect(LayerId(1), Rect::new(0, 0, 900, 9)).unwrap();
-        assert_eq!(scene.frame().passes.len(), 1);
+        assert_eq!(take(&mut scene).passes.len(), 1);
     }
 
     #[test]
@@ -676,7 +722,7 @@ mod tests {
             Err(SceneError::SystemLayerMustBeOpaque)
         );
         scene.push(system).unwrap();
-        scene.frame();
+        take(&mut scene);
         assert_eq!(
             scene.set_opacity(LayerId(1), 10),
             Err(SceneError::SystemLayerMustBeOpaque)
@@ -704,6 +750,6 @@ mod tests {
                 ..fill(1, rect, 0xFF00_0000)
             })
             .unwrap();
-        assert!(scene.frame().passes[0].draws.is_empty());
+        assert!(take(&mut scene).passes[0].draws.is_empty());
     }
 }

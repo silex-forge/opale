@@ -1,5 +1,63 @@
 # Journal des versions d'Opale
 
+## 0.4.1 — 2026-12-24 · « La relecture »
+
+Les suites d'une relecture indépendante de la 0.4.0 (huit constats moyens,
+treize mineurs). Tout est traité ici sauf M5, sujet du jalon suivant, et la
+preuve sur carte de M1, qui en dépend ; c'est dit.
+
+- **Rupture d'API** (dépôt non publié, aucun utilisateur) : `Scene::frame`
+  ne vide plus les zones abîmées (`Scene::done` le fait, après un rendu
+  réussi) ; `Draw` porte `system` ; `Tirage::Couche` porte `opaque` ; le
+  trait `Carte` gagne `update` et `abandon` ; les décodeurs de réponse
+  comparent l'identifiant d'objet au lieu de l'écrire ; `RingError::Layout`,
+  `DecodeError::Handle`, `CarteError::Budget`, quatre refus de `Capset`.
+- **Couches du système** (M2) : toujours devant les couches d'applications
+  (`push`, `raise`), tirées sans mélange, noir opaque là où leur surface ne
+  couvre pas leur rectangle. Une application ne recouvre jamais une fenêtre
+  du système et ne se voit jamais à travers.
+- **Image qui échoue** (M3) : la scène garde ses zones abîmées, `render`
+  prévient la carte (`Carte::abandon`), l'image suivante recompose. Essai :
+  une carte qui échoue à chacun de ses appels, écran final comparé au
+  témoin.
+- **Arrondis** (M1) : `fragment-couche` arrondit son produit sur huit bits
+  (nœud `Floor`), pour qu'une carte réelle rende ce que rend `FausseCarte`.
+  Non prouvé sur une carte à cette version.
+- **`opale-vk`** (M4, m4 à m6) : liste blanche réduite aux 63 commandes
+  employées ; 65 flux de référence, un par commande au moins ; 35 réponses
+  de référence écrites par les encodeurs du serveur, lues par les 33
+  décodeurs ; essais qui refusent une commande sans flux, un flux non
+  comparé, un décodeur sans réponse. Identifiant redit par l'hôte comparé
+  (`Handle`), comptes de l'hôte bornés à 1 024, longueurs données par une
+  expression ou par une structure sœur contrôlées. Les 41 flux ajoutés ont
+  concordé du premier coup.
+- **Harnais de référence dans le dépôt** (m12) :
+  `crates/opale-vk/tests/reference/harnais/` (C, jamais compilé par Cargo)
+  et `regenerer.sh`, rejoué : les 23 flux d'origine sont inchangés.
+- **Anneau** (M6, m1 à m3) : `FATAL` et panne mémoire définitifs,
+  disposition rejugée, 400 campagnes par propriétés. Réponses : coupe à
+  chaque longueur et 3 000 réponses hostiles par décodeur.
+- **Nuanceurs** (M7, m10) : chaque sorte de nœud émise et relue par `naga`,
+  opérandes dans l'ordre ; `link` juge l'accord des deux étages d'un
+  pipeline ; `TRIANGLE` relie le nuanceur à la référence du banc.
+- **Capset** (m7) : registre Vulkan 1.1 au moins, protocole Venus 3 au
+  moins, plusieurs lignes de temps.
+- **Mémoire de carte** (m8, m9) : budget d'octets (256 Mio par défaut),
+  côté maximal de 16 384, mise à jour d'une surface par zone.
+- **Essai d'identité** (m11) : `outils/opale-essai`, commun au banc à venir ;
+  écrans jusqu'à 160 pixels, surfaces non prémultipliées, zones partielles,
+  couches du système.
+- **Banc** (m13) : lectures et écritures volatiles de la mémoire partagée.
+- **CI** (M8) : limite dite au README ; rien de nouveau n'y est joué qui
+  demanderait une carte.
+- **Honnêteté** : les essais des corrections de l'anneau, de la scène, du
+  rendu et du générateur ont été vus rouges avant le code. Ceux du capset,
+  de `link`, des nœuds, des flux et des réponses ont été écrits avec ou
+  après le code : ils ont été éprouvés par des défauts glissés à la main
+  (19 défauts tués ; un vingtième, la borne d'un tableau de réponse retirée,
+  a survécu à la campagne hostile et a donné un essai de plus, qui le tue),
+  contrôle fait une fois, hors de la porte.
+
 ## 0.4.0 — 2026-12-24 · « Le premier triangle »
 
 Quatrième jalon : la première preuve de bout en bout, sur la carte de la

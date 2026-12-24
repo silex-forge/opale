@@ -12,7 +12,7 @@
 
 #![allow(non_upper_case_globals)]
 
-use crate::cs::{DecodeError, Decoder, EncodeError, Encoder};
+use crate::cs::{DecodeError, Decoder, EncodeError, Encoder, MAX_REPLY_COUNT};
 
 /// `VkAccessFlags`.
 pub type VkAccessFlags = u32;
@@ -142,9 +142,6 @@ pub const VK_COMMAND_BUFFER_LEVEL_PRIMARY: VkCommandBufferLevel = 0;
 /// `VK_COMMAND_BUFFER_LEVEL_SECONDARY`.
 pub const VK_COMMAND_BUFFER_LEVEL_SECONDARY: VkCommandBufferLevel = 1;
 
-/// `VkCommandBufferResetFlags`.
-pub type VkCommandBufferResetFlags = u32;
-
 /// `VkCommandBufferUsageFlags`.
 pub type VkCommandBufferUsageFlags = u32;
 
@@ -154,9 +151,6 @@ pub struct VkCommandPool(pub u64);
 
 /// `VkCommandPoolCreateFlags`.
 pub type VkCommandPoolCreateFlags = u32;
-
-/// `VkCommandStreamExecutionFlagsMESA`.
-pub type VkCommandStreamExecutionFlagsMESA = u32;
 
 /// `VkCompareOp`.
 pub type VkCompareOp = i32;
@@ -745,9 +739,6 @@ pub const VK_FORMAT_G16_B16R16_2PLANE_422_UNORM: VkFormat = 1000156032;
 /// `VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM`.
 pub const VK_FORMAT_G16_B16_R16_3PLANE_444_UNORM: VkFormat = 1000156033;
 
-/// `VkFormatFeatureFlags`.
-pub type VkFormatFeatureFlags = u32;
-
 /// `VkFramebuffer` : l'identifiant de l'objet, choisi par l'invité.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct VkFramebuffer(pub u64);
@@ -1259,9 +1250,6 @@ pub const VK_COLOR_COMPONENT_B_BIT: u32 = 0x4;
 /// `VK_COLOR_COMPONENT_A_BIT` (`VkColorComponentFlagBits`).
 pub const VK_COLOR_COMPONENT_A_BIT: u32 = 0x8;
 
-/// `VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT` (`VkCommandBufferResetFlagBits`).
-pub const VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT: u32 = 0x1;
-
 /// `VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT` (`VkCommandBufferUsageFlagBits`).
 pub const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: u32 = 0x1;
 /// `VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT` (`VkCommandBufferUsageFlagBits`).
@@ -1315,51 +1303,6 @@ pub const VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT: u32 = 0x40;
 
 /// `VK_FENCE_CREATE_SIGNALED_BIT` (`VkFenceCreateFlagBits`).
 pub const VK_FENCE_CREATE_SIGNALED_BIT: u32 = 0x1;
-
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT: u32 = 0x1;
-/// `VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT: u32 = 0x2;
-/// `VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT: u32 = 0x4;
-/// `VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT: u32 = 0x8;
-/// `VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT: u32 = 0x10;
-/// `VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT: u32 = 0x20;
-/// `VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT: u32 = 0x40;
-/// `VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT: u32 = 0x80;
-/// `VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT: u32 = 0x100;
-/// `VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT: u32 = 0x200;
-/// `VK_FORMAT_FEATURE_BLIT_SRC_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_BLIT_SRC_BIT: u32 = 0x400;
-/// `VK_FORMAT_FEATURE_BLIT_DST_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_BLIT_DST_BIT: u32 = 0x800;
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT: u32 = 0x1000;
-/// `VK_FORMAT_FEATURE_TRANSFER_SRC_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_TRANSFER_SRC_BIT: u32 = 0x4000;
-/// `VK_FORMAT_FEATURE_TRANSFER_DST_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_TRANSFER_DST_BIT: u32 = 0x8000;
-/// `VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT: u32 = 0x20000;
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT: u32 = 0x40000;
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_SEPARATE_RECONSTRUCTION_FILTER_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_SEPARATE_RECONSTRUCTION_FILTER_BIT: u32 = 0x80000;
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT: u32 = 0x100000;
-/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_FORCEABLE_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_FORCEABLE_BIT: u32 = 0x200000;
-/// `VK_FORMAT_FEATURE_DISJOINT_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_DISJOINT_BIT: u32 = 0x400000;
-/// `VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT` (`VkFormatFeatureFlagBits`).
-pub const VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT: u32 = 0x800000;
 
 /// `VK_IMAGE_ASPECT_COLOR_BIT` (`VkImageAspectFlagBits`).
 pub const VK_IMAGE_ASPECT_COLOR_BIT: u32 = 0x1;
@@ -1601,8 +1544,6 @@ pub const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: VkStructureType = 1;
 pub const VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO: VkStructureType = 5;
 /// `sType` de `VkMemoryBarrier`.
 pub const VK_STRUCTURE_TYPE_MEMORY_BARRIER: VkStructureType = 46;
-/// `sType` de `VkMemoryResourcePropertiesMESA`.
-pub const VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA: VkStructureType = 1000384001;
 /// `sType` de `VkPipelineColorBlendStateCreateInfo`.
 pub const VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: VkStructureType = 26;
 /// `sType` de `VkPipelineDepthStencilStateCreateInfo`.
@@ -2067,25 +2008,6 @@ impl VkCommandPoolCreateInfo {
 
 }
 
-/// `VkCommandStreamDependencyMESA`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkCommandStreamDependencyMESA {
-    /// `srcCommandStream`.
-    pub src_command_stream: u32,
-    /// `dstCommandStream`.
-    pub dst_command_stream: u32,
-}
-
-impl VkCommandStreamDependencyMESA {
-    /// Écrit la structure, membre après membre.
-    pub fn encode(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        enc.u32(self.src_command_stream)?;
-        enc.u32(self.dst_command_stream)?;
-        Ok(())
-    }
-
-}
-
 /// `VkCommandStreamDescriptionMESA`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VkCommandStreamDescriptionMESA {
@@ -2543,42 +2465,6 @@ impl VkExportMemoryAllocateInfo<'_> {
 
 }
 
-/// `VkExtensionProperties`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VkExtensionProperties {
-    /// `extensionName`.
-    pub extension_name: [u8; 256],
-    /// `specVersion`.
-    pub spec_version: u32,
-}
-
-impl Default for VkExtensionProperties {
-    fn default() -> Self {
-        Self {
-            extension_name: [Default::default(); 256],
-            spec_version: Default::default(),
-        }
-    }
-}
-
-impl VkExtensionProperties {
-    /// Écrit la forme partielle d'une sortie : `sType`, `pNext`, poignées.
-    pub fn encode_partial(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        let _ = enc;
-        Ok(())
-    }
-
-    /// Lit la structure depuis une réponse.
-    pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
-        if dec.array_size(256)? != 256 { return Err(DecodeError::Count); }
-        dec.blob(&mut self.extension_name)?;
-        if let Some(last) = self.extension_name.last_mut() { *last = 0; }
-        self.spec_version = dec.u32()?;
-        Ok(())
-    }
-
-}
-
 /// `VkExtent2D`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VkExtent2D {
@@ -2652,34 +2538,6 @@ impl VkFenceCreateInfo {
     /// Écrit les membres qui suivent `pNext`.
     pub fn encode_self(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
         enc.u32(self.flags)?;
-        Ok(())
-    }
-
-}
-
-/// `VkFormatProperties`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkFormatProperties {
-    /// `linearTilingFeatures`.
-    pub linear_tiling_features: VkFormatFeatureFlags,
-    /// `optimalTilingFeatures`.
-    pub optimal_tiling_features: VkFormatFeatureFlags,
-    /// `bufferFeatures`.
-    pub buffer_features: VkFormatFeatureFlags,
-}
-
-impl VkFormatProperties {
-    /// Écrit la forme partielle d'une sortie : `sType`, `pNext`, poignées.
-    pub fn encode_partial(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        let _ = enc;
-        Ok(())
-    }
-
-    /// Lit la structure depuis une réponse.
-    pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
-        self.linear_tiling_features = dec.u32()?;
-        self.optimal_tiling_features = dec.u32()?;
-        self.buffer_features = dec.u32()?;
         Ok(())
     }
 
@@ -2871,40 +2729,6 @@ impl VkImageCreateInfo<'_> {
 
 }
 
-/// `VkImageFormatProperties`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkImageFormatProperties {
-    /// `maxExtent`.
-    pub max_extent: VkExtent3D,
-    /// `maxMipLevels`.
-    pub max_mip_levels: u32,
-    /// `maxArrayLayers`.
-    pub max_array_layers: u32,
-    /// `sampleCounts`.
-    pub sample_counts: VkSampleCountFlags,
-    /// `maxResourceSize`.
-    pub max_resource_size: VkDeviceSize,
-}
-
-impl VkImageFormatProperties {
-    /// Écrit la forme partielle d'une sortie : `sType`, `pNext`, poignées.
-    pub fn encode_partial(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        self.max_extent.encode_partial(enc)?;
-        Ok(())
-    }
-
-    /// Lit la structure depuis une réponse.
-    pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
-        self.max_extent.decode(dec)?;
-        self.max_mip_levels = dec.u32()?;
-        self.max_array_layers = dec.u32()?;
-        self.sample_counts = dec.u32()?;
-        self.max_resource_size = dec.u64()?;
-        Ok(())
-    }
-
-}
-
 /// `VkImageMemoryBarrier`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VkImageMemoryBarrier {
@@ -2944,28 +2768,6 @@ impl VkImageMemoryBarrier {
         enc.u32(self.dst_queue_family_index)?;
         enc.u64(self.image.0)?;
         self.subresource_range.encode(enc)?;
-        Ok(())
-    }
-
-}
-
-/// `VkImageSubresource`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkImageSubresource {
-    /// `aspectMask`.
-    pub aspect_mask: VkImageAspectFlags,
-    /// `mipLevel`.
-    pub mip_level: u32,
-    /// `arrayLayer`.
-    pub array_layer: u32,
-}
-
-impl VkImageSubresource {
-    /// Écrit la structure, membre après membre.
-    pub fn encode(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        enc.u32(self.aspect_mask)?;
-        enc.u32(self.mip_level)?;
-        enc.u32(self.array_layer)?;
         Ok(())
     }
 
@@ -3220,31 +3022,6 @@ impl VkMemoryRequirements {
     pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
         self.size = dec.u64()?;
         self.alignment = dec.u64()?;
-        self.memory_type_bits = dec.u32()?;
-        Ok(())
-    }
-
-}
-
-/// `VkMemoryResourcePropertiesMESA`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkMemoryResourcePropertiesMESA {
-    /// `memoryTypeBits`.
-    pub memory_type_bits: u32,
-}
-
-impl VkMemoryResourcePropertiesMESA {
-    /// Écrit la forme partielle d'une sortie : `sType`, `pNext`, poignées.
-    pub fn encode_partial(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        enc.i32(VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA)?;
-        enc.simple_pointer(false)?;
-        Ok(())
-    }
-
-    /// Lit la structure depuis une réponse.
-    pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
-        if dec.i32()? != VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA { return Err(DecodeError::Type); }
-        if dec.simple_pointer()? { return Err(DecodeError::Pointer); }
         self.memory_type_bits = dec.u32()?;
         Ok(())
     }
@@ -4234,6 +4011,7 @@ impl VkPipelineMultisampleStateCreateInfo<'_> {
         enc.u32(self.rasterization_samples)?;
         enc.u32(self.sample_shading_enable)?;
         enc.f32(self.min_sample_shading)?;
+        if !self.p_sample_mask.is_empty() && u64::try_from(self.p_sample_mask.len()) != Ok(u64::from(self.rasterization_samples).div_ceil(32)) { return Err(EncodeError::Count); }
         enc.array_size(self.p_sample_mask.len())?;
         for value in self.p_sample_mask { enc.u32(*value)?; }
         enc.u32(self.alpha_to_coverage_enable)?;
@@ -4739,6 +4517,7 @@ impl VkShaderModuleCreateInfo<'_> {
     pub fn encode_self(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
         enc.u32(self.flags)?;
         enc.u64(self.code_size)?;
+        if u64::try_from(self.p_code.len()).ok().and_then(|n| n.checked_mul(4)) != Some(self.code_size) { return Err(EncodeError::Count); }
         enc.array_size(self.p_code.len())?;
         for value in self.p_code { enc.u32(*value)?; }
         Ok(())
@@ -4966,40 +4745,6 @@ impl VkSubpassDescription<'_> {
 
 }
 
-/// `VkSubresourceLayout`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct VkSubresourceLayout {
-    /// `offset`.
-    pub offset: VkDeviceSize,
-    /// `size`.
-    pub size: VkDeviceSize,
-    /// `rowPitch`.
-    pub row_pitch: VkDeviceSize,
-    /// `arrayPitch`.
-    pub array_pitch: VkDeviceSize,
-    /// `depthPitch`.
-    pub depth_pitch: VkDeviceSize,
-}
-
-impl VkSubresourceLayout {
-    /// Écrit la forme partielle d'une sortie : `sType`, `pNext`, poignées.
-    pub fn encode_partial(&self, enc: &mut Encoder<'_>) -> Result<(), EncodeError> {
-        let _ = enc;
-        Ok(())
-    }
-
-    /// Lit la structure depuis une réponse.
-    pub fn decode(&mut self, dec: &mut Decoder<'_>) -> Result<(), DecodeError> {
-        self.offset = dec.u64()?;
-        self.size = dec.u64()?;
-        self.row_pitch = dec.u64()?;
-        self.array_pitch = dec.u64()?;
-        self.depth_pitch = dec.u64()?;
-        Ok(())
-    }
-
-}
-
 /// `VkVertexInputAttributeDescription`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct VkVertexInputAttributeDescription {
@@ -5139,6 +4884,7 @@ pub fn vk_allocate_command_buffers(enc: &mut Encoder<'_>, cmd_flags: u32, device
     enc.u64(device.0)?;
     enc.simple_pointer(true)?;
     p_allocate_info.encode(enc)?;
+    if !p_command_buffers.is_empty() && u64::try_from(p_command_buffers.len()) != Ok(u64::from(p_allocate_info.command_buffer_count)) { return Err(EncodeError::Count); }
     enc.array_size(p_command_buffers.len())?;
     for value in p_command_buffers { enc.u64(value.0)?; }
     Ok(())
@@ -5152,7 +4898,7 @@ pub fn vk_allocate_command_buffers_reply(dec: &mut Decoder<'_>, p_command_buffer
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_command_buffers.len())?;
-    for value in p_command_buffers.iter_mut().take(count) { *value = VkCommandBuffer(dec.u64()?); }
+    for value in p_command_buffers.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
 
@@ -5167,6 +4913,7 @@ pub fn vk_allocate_descriptor_sets(enc: &mut Encoder<'_>, cmd_flags: u32, device
     enc.u64(device.0)?;
     enc.simple_pointer(true)?;
     p_allocate_info.encode(enc)?;
+    if !p_descriptor_sets.is_empty() && u64::try_from(p_descriptor_sets.len()) != Ok(u64::from(p_allocate_info.descriptor_set_count)) { return Err(EncodeError::Count); }
     enc.array_size(p_descriptor_sets.len())?;
     for value in p_descriptor_sets { enc.u64(value.0)?; }
     Ok(())
@@ -5180,7 +4927,7 @@ pub fn vk_allocate_descriptor_sets_reply(dec: &mut Decoder<'_>, p_descriptor_set
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_descriptor_sets.len())?;
-    for value in p_descriptor_sets.iter_mut().take(count) { *value = VkDescriptorSet(dec.u64()?); }
+    for value in p_descriptor_sets.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
 
@@ -5209,7 +4956,7 @@ pub fn vk_allocate_memory_reply(dec: &mut Decoder<'_>, p_memory: &mut VkDeviceMe
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_memory = VkDeviceMemory(dec.u64()?);
+    if dec.u64()? != p_memory.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5339,26 +5086,6 @@ pub fn vk_cmd_bind_pipeline(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffe
     Ok(())
 }
 
-/// Numéro de `vkCmdBindVertexBuffers`.
-pub const VK_COMMAND_TYPE_vkCmdBindVertexBuffers_EXT: i32 = 105;
-
-/// Écrit `vkCmdBindVertexBuffers`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_cmd_bind_vertex_buffers(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffer: VkCommandBuffer, first_binding: u32, binding_count: u32, p_buffers: &[VkBuffer], p_offsets: &[VkDeviceSize]) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkCmdBindVertexBuffers_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(command_buffer.0)?;
-    enc.u32(first_binding)?;
-    enc.u32(binding_count)?;
-    if !p_buffers.is_empty() && u64::try_from(p_buffers.len()) != Ok(u64::from(binding_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_buffers.len())?;
-    for value in p_buffers { enc.u64(value.0)?; }
-    if !p_offsets.is_empty() && u64::try_from(p_offsets.len()) != Ok(u64::from(binding_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_offsets.len())?;
-    for value in p_offsets { enc.u64(*value)?; }
-    Ok(())
-}
-
 /// Numéro de `vkCmdCopyBufferToImage`.
 pub const VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT: i32 = 115;
 
@@ -5471,40 +5198,6 @@ pub fn vk_cmd_push_constants(enc: &mut Encoder<'_>, cmd_flags: u32, command_buff
     Ok(())
 }
 
-/// Numéro de `vkCmdSetScissor`.
-pub const VK_COMMAND_TYPE_vkCmdSetScissor_EXT: i32 = 95;
-
-/// Écrit `vkCmdSetScissor`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_cmd_set_scissor(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffer: VkCommandBuffer, first_scissor: u32, scissor_count: u32, p_scissors: &[VkRect2D]) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkCmdSetScissor_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(command_buffer.0)?;
-    enc.u32(first_scissor)?;
-    enc.u32(scissor_count)?;
-    if !p_scissors.is_empty() && u64::try_from(p_scissors.len()) != Ok(u64::from(scissor_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_scissors.len())?;
-    for value in p_scissors { value.encode(enc)?; }
-    Ok(())
-}
-
-/// Numéro de `vkCmdSetViewport`.
-pub const VK_COMMAND_TYPE_vkCmdSetViewport_EXT: i32 = 94;
-
-/// Écrit `vkCmdSetViewport`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_cmd_set_viewport(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffer: VkCommandBuffer, first_viewport: u32, viewport_count: u32, p_viewports: &[VkViewport]) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkCmdSetViewport_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(command_buffer.0)?;
-    enc.u32(first_viewport)?;
-    enc.u32(viewport_count)?;
-    if !p_viewports.is_empty() && u64::try_from(p_viewports.len()) != Ok(u64::from(viewport_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_viewports.len())?;
-    for value in p_viewports { value.encode(enc)?; }
-    Ok(())
-}
-
 /// Numéro de `vkCreateBuffer`.
 pub const VK_COMMAND_TYPE_vkCreateBuffer_EXT: i32 = 50;
 
@@ -5530,7 +5223,7 @@ pub fn vk_create_buffer_reply(dec: &mut Decoder<'_>, p_buffer: &mut VkBuffer) ->
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_buffer = VkBuffer(dec.u64()?);
+    if dec.u64()? != p_buffer.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5559,7 +5252,7 @@ pub fn vk_create_command_pool_reply(dec: &mut Decoder<'_>, p_command_pool: &mut 
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_command_pool = VkCommandPool(dec.u64()?);
+    if dec.u64()? != p_command_pool.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5588,7 +5281,7 @@ pub fn vk_create_descriptor_pool_reply(dec: &mut Decoder<'_>, p_descriptor_pool:
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_descriptor_pool = VkDescriptorPool(dec.u64()?);
+    if dec.u64()? != p_descriptor_pool.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5617,7 +5310,7 @@ pub fn vk_create_descriptor_set_layout_reply(dec: &mut Decoder<'_>, p_set_layout
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_set_layout = VkDescriptorSetLayout(dec.u64()?);
+    if dec.u64()? != p_set_layout.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5646,7 +5339,7 @@ pub fn vk_create_device_reply(dec: &mut Decoder<'_>, p_device: &mut VkDevice) ->
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_device = VkDevice(dec.u64()?);
+    if dec.u64()? != p_device.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5675,7 +5368,7 @@ pub fn vk_create_fence_reply(dec: &mut Decoder<'_>, p_fence: &mut VkFence) -> Re
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_fence = VkFence(dec.u64()?);
+    if dec.u64()? != p_fence.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5704,7 +5397,7 @@ pub fn vk_create_framebuffer_reply(dec: &mut Decoder<'_>, p_framebuffer: &mut Vk
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_framebuffer = VkFramebuffer(dec.u64()?);
+    if dec.u64()? != p_framebuffer.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5737,7 +5430,7 @@ pub fn vk_create_graphics_pipelines_reply(dec: &mut Decoder<'_>, p_pipelines: &m
     }
     let ret = dec.i32()?;
     let count = dec.array_size(p_pipelines.len())?;
-    for value in p_pipelines.iter_mut().take(count) { *value = VkPipeline(dec.u64()?); }
+    for value in p_pipelines.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
 }
 
@@ -5766,7 +5459,7 @@ pub fn vk_create_image_reply(dec: &mut Decoder<'_>, p_image: &mut VkImage) -> Re
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_image = VkImage(dec.u64()?);
+    if dec.u64()? != p_image.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5795,7 +5488,7 @@ pub fn vk_create_image_view_reply(dec: &mut Decoder<'_>, p_view: &mut VkImageVie
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_view = VkImageView(dec.u64()?);
+    if dec.u64()? != p_view.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5823,7 +5516,7 @@ pub fn vk_create_instance_reply(dec: &mut Decoder<'_>, p_instance: &mut VkInstan
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_instance = VkInstance(dec.u64()?);
+    if dec.u64()? != p_instance.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5852,7 +5545,7 @@ pub fn vk_create_pipeline_layout_reply(dec: &mut Decoder<'_>, p_pipeline_layout:
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_pipeline_layout = VkPipelineLayout(dec.u64()?);
+    if dec.u64()? != p_pipeline_layout.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5881,7 +5574,7 @@ pub fn vk_create_render_pass_reply(dec: &mut Decoder<'_>, p_render_pass: &mut Vk
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_render_pass = VkRenderPass(dec.u64()?);
+    if dec.u64()? != p_render_pass.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5924,7 +5617,7 @@ pub fn vk_create_sampler_reply(dec: &mut Decoder<'_>, p_sampler: &mut VkSampler)
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_sampler = VkSampler(dec.u64()?);
+    if dec.u64()? != p_sampler.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -5953,7 +5646,7 @@ pub fn vk_create_shader_module_reply(dec: &mut Decoder<'_>, p_shader_module: &mu
     }
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_shader_module = VkShaderModule(dec.u64()?);
+    if dec.u64()? != p_shader_module.0 { return Err(DecodeError::Handle); }
     Ok(ret)
 }
 
@@ -6137,18 +5830,6 @@ pub fn vk_destroy_render_pass(enc: &mut Encoder<'_>, cmd_flags: u32, device: VkD
     Ok(())
 }
 
-/// Numéro de `vkDestroyRingMESA`.
-pub const VK_COMMAND_TYPE_vkDestroyRingMESA_EXT: i32 = 189;
-
-/// Écrit `vkDestroyRingMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_destroy_ring_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, ring: u64) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkDestroyRingMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(ring)?;
-    Ok(())
-}
-
 /// Numéro de `vkDestroySampler`.
 pub const VK_COMMAND_TYPE_vkDestroySampler_EXT: i32 = 71;
 
@@ -6196,39 +5877,6 @@ pub fn vk_end_command_buffer_reply(dec: &mut Decoder<'_>) -> Result<VkResult, De
         return Err(DecodeError::Type);
     }
     let ret = dec.i32()?;
-    Ok(ret)
-}
-
-/// Numéro de `vkEnumerateDeviceExtensionProperties`.
-pub const VK_COMMAND_TYPE_vkEnumerateDeviceExtensionProperties_EXT: i32 = 14;
-
-/// Écrit `vkEnumerateDeviceExtensionProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_enumerate_device_extension_properties(enc: &mut Encoder<'_>, cmd_flags: u32, physical_device: VkPhysicalDevice, p_layer_name: Option<&str>, p_property_count: &u32, p_properties: &[VkExtensionProperties]) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkEnumerateDeviceExtensionProperties_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(physical_device.0)?;
-    match p_layer_name { Some(text) => enc.string(text)?, None => enc.array_size(0)? }
-    enc.simple_pointer(true)?;
-    enc.u32(*p_property_count)?;
-    if !p_properties.is_empty() && u64::try_from(p_properties.len()) != Ok(u64::from(*p_property_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_properties.len())?;
-    for value in p_properties { value.encode_partial(enc)?; }
-    Ok(())
-}
-
-/// Lit la réponse à `vkEnumerateDeviceExtensionProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_enumerate_device_extension_properties_reply(dec: &mut Decoder<'_>, p_property_count: &mut u32, p_properties: &mut [VkExtensionProperties]) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkEnumerateDeviceExtensionProperties_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_property_count = dec.u32()?;
-    let count = dec.array_size(p_properties.len())?;
-    if count != 0 && u64::try_from(count) != Ok(u64::from(*p_property_count)) { return Err(DecodeError::Count); }
-    for value in p_properties.iter_mut().take(count) { value.decode(dec)?; }
     Ok(ret)
 }
 
@@ -6283,33 +5931,11 @@ pub fn vk_enumerate_physical_devices_reply(dec: &mut Decoder<'_>, p_physical_dev
     let ret = dec.i32()?;
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
     *p_physical_device_count = dec.u32()?;
+    if u64::from(*p_physical_device_count) > MAX_REPLY_COUNT { return Err(DecodeError::Count); }
     let count = dec.array_size(p_physical_devices.len())?;
     if count != 0 && u64::try_from(count) != Ok(u64::from(*p_physical_device_count)) { return Err(DecodeError::Count); }
-    for value in p_physical_devices.iter_mut().take(count) { *value = VkPhysicalDevice(dec.u64()?); }
+    for value in p_physical_devices.iter_mut().take(count) { if dec.u64()? != value.0 { return Err(DecodeError::Handle); } }
     Ok(ret)
-}
-
-/// Numéro de `vkExecuteCommandStreamsMESA`.
-pub const VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT: i32 = 180;
-
-/// Écrit `vkExecuteCommandStreamsMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_execute_command_streams_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, stream_count: u32, p_streams: &[VkCommandStreamDescriptionMESA], p_reply_positions: &[u64], dependency_count: u32, p_dependencies: &[VkCommandStreamDependencyMESA], flags: VkCommandStreamExecutionFlagsMESA) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u32(stream_count)?;
-    if !p_streams.is_empty() && u64::try_from(p_streams.len()) != Ok(u64::from(stream_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_streams.len())?;
-    for value in p_streams { value.encode(enc)?; }
-    if !p_reply_positions.is_empty() && u64::try_from(p_reply_positions.len()) != Ok(u64::from(stream_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_reply_positions.len())?;
-    for value in p_reply_positions { enc.u64(*value)?; }
-    enc.u32(dependency_count)?;
-    if !p_dependencies.is_empty() && u64::try_from(p_dependencies.len()) != Ok(u64::from(dependency_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_dependencies.len())?;
-    for value in p_dependencies { value.encode(enc)?; }
-    enc.u32(flags)?;
-    Ok(())
 }
 
 /// Numéro de `vkFreeMemory`.
@@ -6375,7 +6001,7 @@ pub fn vk_get_device_queue2_reply(dec: &mut Decoder<'_>, p_queue: &mut VkQueue) 
         return Err(DecodeError::Type);
     }
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    *p_queue = VkQueue(dec.u64()?);
+    if dec.u64()? != p_queue.0 { return Err(DecodeError::Handle); }
     Ok(())
 }
 
@@ -6426,118 +6052,6 @@ pub fn vk_get_image_memory_requirements_reply(dec: &mut Decoder<'_>, p_memory_re
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
     p_memory_requirements.decode(dec)?;
     Ok(())
-}
-
-/// Numéro de `vkGetImageSubresourceLayout`.
-pub const VK_COMMAND_TYPE_vkGetImageSubresourceLayout_EXT: i32 = 56;
-
-/// Écrit `vkGetImageSubresourceLayout`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_image_subresource_layout(enc: &mut Encoder<'_>, cmd_flags: u32, device: VkDevice, image: VkImage, p_subresource: &VkImageSubresource, p_layout: &VkSubresourceLayout) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkGetImageSubresourceLayout_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(device.0)?;
-    enc.u64(image.0)?;
-    enc.simple_pointer(true)?;
-    p_subresource.encode(enc)?;
-    enc.simple_pointer(true)?;
-    p_layout.encode_partial(enc)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkGetImageSubresourceLayout`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_image_subresource_layout_reply(dec: &mut Decoder<'_>, p_layout: &mut VkSubresourceLayout) -> Result<(), DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkGetImageSubresourceLayout_EXT {
-        return Err(DecodeError::Type);
-    }
-    if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    p_layout.decode(dec)?;
-    Ok(())
-}
-
-/// Numéro de `vkGetMemoryResourcePropertiesMESA`.
-pub const VK_COMMAND_TYPE_vkGetMemoryResourcePropertiesMESA_EXT: i32 = 192;
-
-/// Écrit `vkGetMemoryResourcePropertiesMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_memory_resource_properties_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, device: VkDevice, resource_id: u32, p_memory_resource_properties: &VkMemoryResourcePropertiesMESA) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkGetMemoryResourcePropertiesMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(device.0)?;
-    enc.u32(resource_id)?;
-    enc.simple_pointer(true)?;
-    p_memory_resource_properties.encode_partial(enc)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkGetMemoryResourcePropertiesMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_memory_resource_properties_mesa_reply(dec: &mut Decoder<'_>, p_memory_resource_properties: &mut VkMemoryResourcePropertiesMESA) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkGetMemoryResourcePropertiesMESA_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    p_memory_resource_properties.decode(dec)?;
-    Ok(ret)
-}
-
-/// Numéro de `vkGetPhysicalDeviceFormatProperties`.
-pub const VK_COMMAND_TYPE_vkGetPhysicalDeviceFormatProperties_EXT: i32 = 4;
-
-/// Écrit `vkGetPhysicalDeviceFormatProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_physical_device_format_properties(enc: &mut Encoder<'_>, cmd_flags: u32, physical_device: VkPhysicalDevice, format: VkFormat, p_format_properties: &VkFormatProperties) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkGetPhysicalDeviceFormatProperties_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(physical_device.0)?;
-    enc.i32(format)?;
-    enc.simple_pointer(true)?;
-    p_format_properties.encode_partial(enc)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkGetPhysicalDeviceFormatProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_physical_device_format_properties_reply(dec: &mut Decoder<'_>, p_format_properties: &mut VkFormatProperties) -> Result<(), DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkGetPhysicalDeviceFormatProperties_EXT {
-        return Err(DecodeError::Type);
-    }
-    if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    p_format_properties.decode(dec)?;
-    Ok(())
-}
-
-/// Numéro de `vkGetPhysicalDeviceImageFormatProperties`.
-pub const VK_COMMAND_TYPE_vkGetPhysicalDeviceImageFormatProperties_EXT: i32 = 5;
-
-/// Écrit `vkGetPhysicalDeviceImageFormatProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_physical_device_image_format_properties(enc: &mut Encoder<'_>, cmd_flags: u32, physical_device: VkPhysicalDevice, format: VkFormat, r#type: VkImageType, tiling: VkImageTiling, usage: VkImageUsageFlags, flags: VkImageCreateFlags, p_image_format_properties: &VkImageFormatProperties) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkGetPhysicalDeviceImageFormatProperties_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(physical_device.0)?;
-    enc.i32(format)?;
-    enc.i32(r#type)?;
-    enc.i32(tiling)?;
-    enc.u32(usage)?;
-    enc.u32(flags)?;
-    enc.simple_pointer(true)?;
-    p_image_format_properties.encode_partial(enc)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkGetPhysicalDeviceImageFormatProperties`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_get_physical_device_image_format_properties_reply(dec: &mut Decoder<'_>, p_image_format_properties: &mut VkImageFormatProperties) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkGetPhysicalDeviceImageFormatProperties_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
-    p_image_format_properties.decode(dec)?;
-    Ok(ret)
 }
 
 /// Numéro de `vkGetPhysicalDeviceMemoryProperties`.
@@ -6615,6 +6129,7 @@ pub fn vk_get_physical_device_queue_family_properties_reply(dec: &mut Decoder<'_
     }
     if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }
     *p_queue_family_property_count = dec.u32()?;
+    if u64::from(*p_queue_family_property_count) > MAX_REPLY_COUNT { return Err(DecodeError::Count); }
     let count = dec.array_size(p_queue_family_properties.len())?;
     if count != 0 && u64::try_from(count) != Ok(u64::from(*p_queue_family_property_count)) { return Err(DecodeError::Count); }
     for value in p_queue_family_properties.iter_mut().take(count) { value.decode(dec)?; }
@@ -6656,51 +6171,6 @@ pub fn vk_queue_submit(enc: &mut Encoder<'_>, cmd_flags: u32, queue: VkQueue, su
 #[allow(clippy::too_many_arguments)]
 pub fn vk_queue_submit_reply(dec: &mut Decoder<'_>) -> Result<VkResult, DecodeError> {
     if dec.i32()? != VK_COMMAND_TYPE_vkQueueSubmit_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    Ok(ret)
-}
-
-/// Numéro de `vkQueueWaitIdle`.
-pub const VK_COMMAND_TYPE_vkQueueWaitIdle_EXT: i32 = 19;
-
-/// Écrit `vkQueueWaitIdle`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_queue_wait_idle(enc: &mut Encoder<'_>, cmd_flags: u32, queue: VkQueue) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkQueueWaitIdle_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(queue.0)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkQueueWaitIdle`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_queue_wait_idle_reply(dec: &mut Decoder<'_>) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkQueueWaitIdle_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    Ok(ret)
-}
-
-/// Numéro de `vkResetCommandBuffer`.
-pub const VK_COMMAND_TYPE_vkResetCommandBuffer_EXT: i32 = 92;
-
-/// Écrit `vkResetCommandBuffer`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_reset_command_buffer(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffer: VkCommandBuffer, flags: VkCommandBufferResetFlags) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkResetCommandBuffer_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(command_buffer.0)?;
-    enc.u32(flags)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkResetCommandBuffer`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_reset_command_buffer_reply(dec: &mut Decoder<'_>) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkResetCommandBuffer_EXT {
         return Err(DecodeError::Type);
     }
     let ret = dec.i32()?;
@@ -6758,19 +6228,6 @@ pub fn vk_set_reply_command_stream_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, p
     Ok(())
 }
 
-/// Numéro de `vkSubmitVirtqueueSeqnoMESA`.
-pub const VK_COMMAND_TYPE_vkSubmitVirtqueueSeqnoMESA_EXT: i32 = 251;
-
-/// Écrit `vkSubmitVirtqueueSeqnoMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_submit_virtqueue_seqno_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, ring: u64, seqno: u64) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkSubmitVirtqueueSeqnoMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(ring)?;
-    enc.u64(seqno)?;
-    Ok(())
-}
-
 /// Numéro de `vkUpdateDescriptorSets`.
 pub const VK_COMMAND_TYPE_vkUpdateDescriptorSets_EXT: i32 = 79;
 
@@ -6788,72 +6245,5 @@ pub fn vk_update_descriptor_sets(enc: &mut Encoder<'_>, cmd_flags: u32, device: 
     if !p_descriptor_copies.is_empty() && u64::try_from(p_descriptor_copies.len()) != Ok(u64::from(descriptor_copy_count)) { return Err(EncodeError::Count); }
     enc.array_size(p_descriptor_copies.len())?;
     for value in p_descriptor_copies { value.encode(enc)?; }
-    Ok(())
-}
-
-/// Numéro de `vkWaitForFences`.
-pub const VK_COMMAND_TYPE_vkWaitForFences_EXT: i32 = 39;
-
-/// Écrit `vkWaitForFences`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_wait_for_fences(enc: &mut Encoder<'_>, cmd_flags: u32, device: VkDevice, fence_count: u32, p_fences: &[VkFence], wait_all: VkBool32, timeout: u64) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkWaitForFences_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(device.0)?;
-    enc.u32(fence_count)?;
-    if !p_fences.is_empty() && u64::try_from(p_fences.len()) != Ok(u64::from(fence_count)) { return Err(EncodeError::Count); }
-    enc.array_size(p_fences.len())?;
-    for value in p_fences { enc.u64(value.0)?; }
-    enc.u32(wait_all)?;
-    enc.u64(timeout)?;
-    Ok(())
-}
-
-/// Lit la réponse à `vkWaitForFences`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_wait_for_fences_reply(dec: &mut Decoder<'_>) -> Result<VkResult, DecodeError> {
-    if dec.i32()? != VK_COMMAND_TYPE_vkWaitForFences_EXT {
-        return Err(DecodeError::Type);
-    }
-    let ret = dec.i32()?;
-    Ok(ret)
-}
-
-/// Numéro de `vkWaitRingSeqnoMESA`.
-pub const VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT: i32 = 253;
-
-/// Écrit `vkWaitRingSeqnoMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_wait_ring_seqno_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, ring: u64, seqno: u64) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(ring)?;
-    enc.u64(seqno)?;
-    Ok(())
-}
-
-/// Numéro de `vkWaitVirtqueueSeqnoMESA`.
-pub const VK_COMMAND_TYPE_vkWaitVirtqueueSeqnoMESA_EXT: i32 = 252;
-
-/// Écrit `vkWaitVirtqueueSeqnoMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_wait_virtqueue_seqno_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, seqno: u64) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkWaitVirtqueueSeqnoMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(seqno)?;
-    Ok(())
-}
-
-/// Numéro de `vkWriteRingExtraMESA`.
-pub const VK_COMMAND_TYPE_vkWriteRingExtraMESA_EXT: i32 = 191;
-
-/// Écrit `vkWriteRingExtraMESA`.
-#[allow(clippy::too_many_arguments)]
-pub fn vk_write_ring_extra_mesa(enc: &mut Encoder<'_>, cmd_flags: u32, ring: u64, offset: u64, value: u32) -> Result<(), EncodeError> {
-    enc.i32(VK_COMMAND_TYPE_vkWriteRingExtraMESA_EXT)?;
-    enc.u32(cmd_flags)?;
-    enc.u64(ring)?;
-    enc.u64(offset)?;
-    enc.u32(value)?;
     Ok(())
 }

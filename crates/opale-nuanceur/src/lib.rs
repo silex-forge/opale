@@ -143,6 +143,8 @@ pub enum Node {
     Select(Id, Id, Id),
     /// Valeur absolue.
     Abs(Id),
+    /// Partie entière par défaut, composante par composante.
+    Floor(Id),
     /// Minimum.
     Min(Id, Id),
     /// Maximum.
@@ -216,6 +218,54 @@ pub struct PushMember {
     pub offset: u32,
     /// Type.
     pub ty: Ty,
+}
+
+/// Pourquoi deux étages ne font pas un pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkFault {
+    /// Le premier n'est pas un étage de sommets, ou le second de fragments.
+    Stage,
+    /// L'étage des sommets est refusé.
+    Vertex(Fault),
+    /// L'étage des fragments est refusé.
+    Fragment(Fault),
+    /// Le fragment lit cet emplacement, que le sommet n'écrit pas.
+    Unwritten(usize),
+    /// L'emplacement n'a pas le même type des deux côtés.
+    Type(usize),
+    /// Le membre du bloc de constantes à ce décalage (côté fragment) n'a pas
+    /// le même type côté sommet, ou y chevauche un autre membre.
+    Push(u32),
+}
+
+/// Juge que deux étages font un pipeline : le fragment ne lit que des
+/// emplacements que le sommet écrit, avec le même type, et les deux étages
+/// lisent le même bloc de constantes poussées (un membre présent des deux
+/// côtés a le même décalage et le même type ; aucun n'en chevauche un autre).
+pub fn link(vertex: &Shader<'_>, fragment: &Shader<'_>) -> Result<(), LinkFault> {
+    if (vertex.stage, fragment.stage) != (Stage::Vertex, Stage::Fragment) {
+        return Err(LinkFault::Stage);
+    }
+    let written = vertex.check().map_err(LinkFault::Vertex)?;
+    let read = fragment.check().map_err(LinkFault::Fragment)?;
+    for (location, (input, varying)) in read.inputs.iter().zip(&written.varyings).enumerate() {
+        match (input, varying) {
+            (Some(_), None) => return Err(LinkFault::Unwritten(location)),
+            (Some(a), Some(b)) if a != b => return Err(LinkFault::Type(location)),
+            _ => {}
+        }
+    }
+    for member in read.push.iter().flatten() {
+        let end = member.offset.saturating_add(member.ty.layout().0);
+        for other in written.push.iter().flatten() {
+            let other_end = other.offset.saturating_add(other.ty.layout().0);
+            let overlap = member.offset < other_end && other.offset < end;
+            if overlap && member != other {
+                return Err(LinkFault::Push(member.offset));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ce que [`Shader::check`] a établi : de quoi émettre sans rien rejuger.
@@ -421,7 +471,7 @@ impl Shader<'_> {
                 }
                 same(a, b, |ty| matches!(ty, Ty::F32 | Ty::U32))
             }
-            Node::Abs(a) => same(a, a, Ty::is_float),
+            Node::Abs(a) | Node::Floor(a) => same(a, a, Ty::is_float),
             Node::Clamp(a, b, c) | Node::Mix(a, b, c) | Node::SmoothStep(a, b, c) => {
                 same(a, b, Ty::is_float)?;
                 same(b, c, Ty::is_float)
@@ -654,5 +704,22 @@ mod tests {
             fragment(&nodes, &[]).check(),
             Err(Fault::PushLayout(MAX_PUSH_MEMBERS))
         );
+    }
+    #[test]
+    fn floor_takes_a_float_and_keeps_its_type() {
+        let nodes = [Node::Push(0, Ty::Vec4), Node::Floor(Id(0))];
+        let shader = Shader {
+            stage: Stage::Fragment,
+            nodes: &nodes,
+            outs: &[Out::Color(Id(1))],
+        };
+        assert_eq!(shader.check().unwrap().types[1], Ty::Vec4);
+        let nodes = [Node::U(1), Node::Floor(Id(0))];
+        let shader = Shader {
+            stage: Stage::Fragment,
+            nodes: &nodes,
+            outs: &[],
+        };
+        assert_eq!(shader.check().err(), Some(Fault::Type(1)));
     }
 }

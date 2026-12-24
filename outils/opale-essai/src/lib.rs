@@ -1,0 +1,360 @@
+//! Scènes au hasard et composition de référence.
+//!
+//! Les mêmes scènes, tirées des mêmes graines, servent à juger la carte
+//! logicielle (essais d'`opale-rendu`) et la carte réelle (banc) : après
+//! chaque pas, l'écran de la carte est comparé à une composition simple de
+//! toute la scène, écrite ici à part, sans rien reprendre du planificateur
+//! ni d'une carte.
+
+use opale_rendu::{Carte, render};
+use opale_scene::{Content, Layer, LayerId, Rect, Scene, SurfaceId};
+use std::collections::BTreeMap;
+
+/// Générateur déterministe (xorshift64*).
+pub struct Rng(u64);
+
+impl Rng {
+    /// Un générateur de cette graine.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    #[allow(clippy::should_implement_trait)] // un tirage, pas un itérateur
+    /// Le mot suivant.
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Un entier sous la borne.
+    pub fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    /// Un entier entre les deux bornes, comprises.
+    pub fn between(&mut self, low: i32, high: i32) -> i32 {
+        low + self.below((high - low + 1) as u64) as i32
+    }
+}
+
+/// La graine de la scène de ce rang : les mêmes pour toutes les cartes.
+#[must_use]
+pub fn seed(rank: u64) -> u64 {
+    0x9E37_79B9_7F4A_7C15u64.wrapping_mul(rank + 1)
+}
+
+/// Une couleur prémultipliée au hasard, souvent opaque ou transparente.
+pub fn colour(rng: &mut Rng) -> u32 {
+    let a = match rng.below(4) {
+        0 => 255,
+        1 => 0,
+        _ => rng.below(256) as u32,
+    };
+    let mut channel = || (rng.below(256) as u32 * a + 127) / 255;
+    a << 24 | channel() << 16 | channel() << 8 | channel()
+}
+
+/// Les surfaces données aux cartes : largeur, hauteur, pixels.
+pub type Surfaces = BTreeMap<u32, (u32, u32, Vec<u32>)>;
+
+/// « Source par-dessus », canal par canal, en entiers, écrit à part.
+fn mix(src: u32, opacity: u8, dst: u32) -> u32 {
+    let mut mixed = 0u32;
+    let alpha = ((src >> 24) * u32::from(opacity) + 127) / 255;
+    for shift in [0, 8, 16, 24] {
+        let s = ((src >> shift & 0xFF) * u32::from(opacity) + 127) / 255;
+        let d = dst >> shift & 0xFF;
+        mixed |= (s + (d * (255 - alpha) + 127) / 255).min(255) << shift;
+    }
+    mixed
+}
+
+/// La composition simple de toute la scène : le fond, puis chaque couche de
+/// l'arrière vers l'avant, sur tout l'écran.
+#[must_use]
+pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
+    let screen = scene.screen();
+    let (w, h) = (i64::from(screen.w), i64::from(screen.h));
+    let mut out = vec![scene.background(); (w * h) as usize];
+    for layer in scene.layers() {
+        for y in 0..h {
+            for x in 0..w {
+                let (lx, ly) = (x - i64::from(layer.rect.x), y - i64::from(layer.rect.y));
+                if lx < 0
+                    || ly < 0
+                    || lx >= i64::from(layer.rect.w)
+                    || ly >= i64::from(layer.rect.h)
+                {
+                    continue;
+                }
+                let texel = match layer.content {
+                    Content::Fill(color) => Some(color),
+                    Content::Surface(id) => match surfaces.get(&id.0) {
+                        Some((sw, sh, pixels)) if lx < i64::from(*sw) && ly < i64::from(*sh) => {
+                            Some(pixels[(ly * i64::from(*sw) + lx) as usize])
+                        }
+                        _ => None,
+                    },
+                };
+                let at = (y * w + x) as usize;
+                out[at] = match (layer.system, texel) {
+                    // Rien ne se voit à travers une couche du système : sa
+                    // couleur sans son alpha, ou du noir là où elle n'a rien.
+                    (true, texel) => texel.unwrap_or(0) | 0xFF00_0000,
+                    (false, Some(src)) => mix(src, layer.opacity, out[at]),
+                    (false, None) => continue,
+                };
+            }
+        }
+    }
+    out
+}
+
+fn rect(rng: &mut Rng, screen: Rect) -> Rect {
+    Rect::new(
+        rng.between(-8, screen.w as i32 + 4),
+        rng.between(-8, screen.h as i32 + 4),
+        rng.below(u64::from(screen.w) + 8) as u32,
+        rng.below(u64::from(screen.h) + 8) as u32,
+    )
+}
+
+/// Une scène au hasard qui évolue pas à pas.
+pub struct Campagne {
+    rng: Rng,
+    /// La scène.
+    pub scene: Scene,
+    /// Les surfaces données à la carte.
+    pub surfaces: Surfaces,
+    next: u32,
+}
+
+impl Campagne {
+    /// La scène de cette graine ; la taille de l'écran en découle (de 1 à
+    /// 48 pixels de côté, une fois sur quatre jusqu'à 160).
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let side = if rng.below(4) == 0 { 160 } else { 48 };
+        let (w, h) = (1 + rng.below(side) as u32, 1 + rng.below(side) as u32);
+        let scene = Scene::new(w, h, colour(&mut rng));
+        Self {
+            rng,
+            scene,
+            surfaces: Surfaces::new(),
+            next: 0,
+        }
+    }
+
+    /// Donne à la carte et au témoin une surface neuve, de taille au hasard
+    /// (parfois plus petite que sa couche). Une fois sur huit ses pixels ne
+    /// sont pas prémultipliés : un client n'est pas cru sur parole.
+    fn upload(&mut self, carte: &mut impl Carte, id: u32) -> Result<(), String> {
+        let (w, h) = (1 + self.rng.below(40) as u32, 1 + self.rng.below(40) as u32);
+        let raw = self.rng.below(8) == 0;
+        let pixels: Vec<u32> = (0..w * h)
+            .map(|_| {
+                if raw {
+                    self.rng.next() as u32
+                } else {
+                    colour(&mut self.rng)
+                }
+            })
+            .collect();
+        carte
+            .upload(SurfaceId(id), w, h, &pixels)
+            .map_err(|e| format!("téléversement refusé : {e:?}"))?;
+        self.surfaces.insert(id, (w, h, pixels));
+        Ok(())
+    }
+
+    /// Un pas : la scène change (ou non), la carte reçoit les surfaces
+    /// neuves. Rien n'est encore rendu.
+    pub fn step(&mut self, carte: &mut impl Carte) -> Result<(), String> {
+        let scene_error = |e| format!("la scène refuse un pas : {e:?}");
+        let ids: Vec<LayerId> = self.scene.layers().iter().map(|l| l.id).collect();
+        let pick = |rng: &mut Rng| ids[rng.below(ids.len() as u64) as usize];
+        match self.rng.below(if ids.is_empty() { 1 } else { 9 }) {
+            0 | 1 => {
+                self.next += 1;
+                let content = if self.rng.below(2) == 0 {
+                    Content::Fill(colour(&mut self.rng))
+                } else {
+                    // Une fois sur huit, une surface que la carte n'a pas.
+                    if self.rng.below(8) != 0 {
+                        self.upload(carte, self.next)?;
+                    }
+                    Content::Surface(SurfaceId(self.next))
+                };
+                // Une fois sur six, une couche du système : opaque.
+                let system = self.rng.below(6) == 0;
+                let content = match content {
+                    Content::Fill(color) if system => Content::Fill(color | 0xFF00_0000),
+                    other => other,
+                };
+                let opacity = if system || self.rng.below(2) == 0 {
+                    255
+                } else {
+                    self.rng.below(256) as u8
+                };
+                let rect = rect(&mut self.rng, self.scene.screen());
+                let layer = Layer {
+                    id: LayerId(self.next),
+                    rect,
+                    content,
+                    opacity,
+                    system,
+                };
+                self.scene.push(layer).map_err(scene_error)
+            }
+            2 => {
+                let (id, rect) = (
+                    pick(&mut self.rng),
+                    rect(&mut self.rng, self.scene.screen()),
+                );
+                self.scene.set_rect(id, rect).map_err(scene_error)
+            }
+            3 => {
+                let (id, opacity) = (pick(&mut self.rng), self.rng.below(256) as u8);
+                // Refusé pour une couche du système : rien ne change alors.
+                match self.scene.set_opacity(id, opacity) {
+                    Ok(()) | Err(opale_scene::SceneError::SystemLayerMustBeOpaque) => Ok(()),
+                    Err(e) => Err(scene_error(e)),
+                }
+            }
+            4 => self.scene.raise(pick(&mut self.rng)).map_err(scene_error),
+            5 => self
+                .scene
+                .remove(pick(&mut self.rng))
+                .map(|_| ())
+                .map_err(scene_error),
+            6 => {
+                let (id, fill) = (pick(&mut self.rng), Content::Fill(colour(&mut self.rng)));
+                // Refusé si la couche est du système et l'aplat translucide.
+                match self.scene.set_content(id, fill) {
+                    Ok(()) | Err(opale_scene::SceneError::SystemLayerMustBeOpaque) => Ok(()),
+                    Err(e) => Err(scene_error(e)),
+                }
+            }
+            7 => {
+                // Le client redessine sa surface : nouveaux pixels, et la
+                // couche entière abîmée.
+                let id = pick(&mut self.rng);
+                let layer = *self
+                    .scene
+                    .layers()
+                    .iter()
+                    .find(|l| l.id == id)
+                    .ok_or("couche perdue")?;
+                let Content::Surface(surface) = layer.content else {
+                    return Ok(());
+                };
+                let known = self.surfaces.get(&surface.0).map(|(w, h, _)| (*w, *h));
+                match known {
+                    // Une fois sur deux, seule une zone de la surface
+                    // change : elle seule est donnée à la carte, et abîmée.
+                    Some((w, h)) if self.rng.below(2) == 0 => {
+                        let x = self.rng.below(u64::from(w)) as u32;
+                        let y = self.rng.below(u64::from(h)) as u32;
+                        let pw = 1 + self.rng.below(u64::from(w - x)) as u32;
+                        let ph = 1 + self.rng.below(u64::from(h - y)) as u32;
+                        let part: Vec<u32> = (0..pw * ph).map(|_| colour(&mut self.rng)).collect();
+                        let zone = Rect::new(x as i32, y as i32, pw, ph);
+                        carte
+                            .update(surface, zone, &part)
+                            .map_err(|e| format!("mise à jour refusée : {e:?}"))?;
+                        if let Some((_, _, pixels)) = self.surfaces.get_mut(&surface.0) {
+                            for (i, value) in part.iter().enumerate() {
+                                let (col, row) = (i as u32 % pw, i as u32 / pw);
+                                pixels[((y + row) * w + x + col) as usize] = *value;
+                            }
+                        }
+                        self.scene.damage(id, zone).map_err(scene_error)?;
+                    }
+                    _ => {
+                        self.upload(carte, surface.0)?;
+                        self.scene
+                            .damage(id, Rect::new(0, 0, layer.rect.w, layer.rect.h))
+                            .map_err(scene_error)?;
+                    }
+                }
+                Ok(())
+            }
+            // Rien ne change : l'image doit être vide.
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Ce qu'une scène a coûté.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Bilan {
+    /// Pas joués.
+    pub steps: u32,
+    /// Pas sans rien à rendre.
+    pub idle: u32,
+    /// Pixels recomposés par la carte.
+    pub drawn: u64,
+    /// Pixels qu'aurait coûté un rendu de tout l'écran à chaque pas.
+    pub full: u64,
+    /// Plus grand écart d'un canal à la référence (0 : identique).
+    pub worst: u32,
+}
+
+/// Joue une scène de `steps` pas sur une carte et compare, après chaque pas,
+/// les pixels de la carte (`pixels`) à la composition de référence. Un
+/// canal qui s'écarte de plus de `tolerance` arrête la scène.
+pub fn play<C: Carte>(
+    seed: u64,
+    steps: u32,
+    tolerance: u32,
+    make: impl FnOnce(u32, u32) -> Result<C, String>,
+    mut pixels: impl FnMut(&mut C) -> Result<Vec<u32>, String>,
+) -> Result<(Bilan, C), String> {
+    let mut campagne = Campagne::new(seed);
+    let screen = campagne.scene.screen();
+    let mut carte = make(screen.w, screen.h)?;
+    let mut bilan = Bilan::default();
+    for step in 0..steps {
+        let context = |e: String| format!("graine {seed}, pas {step} : {e}");
+        campagne.step(&mut carte).map_err(context)?;
+        let damaged = campagne.scene.is_damaged();
+        let frame = campagne.scene.frame();
+        let stats =
+            render(&mut carte, &frame).map_err(|e| context(format!("rendu refusé : {e:?}")))?;
+        if !damaged && stats != opale_rendu::Stats::default() {
+            return Err(context("la carte a été touchée au repos".to_owned()));
+        }
+        campagne.scene.done();
+        bilan.steps += 1;
+        bilan.idle += u32::from(!damaged);
+        bilan.full += u64::from(screen.w) * u64::from(screen.h);
+        bilan.drawn += stats.pixels;
+        let got = pixels(&mut carte).map_err(context)?;
+        let expected = reference(&campagne.scene, &campagne.surfaces);
+        if got.len() != expected.len() {
+            return Err(context(format!(
+                "{} pixels relus pour {} attendus",
+                got.len(),
+                expected.len()
+            )));
+        }
+        for (at, (a, b)) in got.iter().zip(&expected).enumerate() {
+            let gap = (0..4)
+                .map(|c| (a >> (8 * c) & 0xFF).abs_diff(b >> (8 * c) & 0xFF))
+                .max()
+                .unwrap_or(0);
+            bilan.worst = bilan.worst.max(gap);
+            if gap > tolerance {
+                let (x, y) = (at as u32 % screen.w, at as u32 / screen.w);
+                return Err(context(format!(
+                    "pixel ({x}, {y}) rendu {a:08x}, attendu {b:08x} ; image demandée : {frame:?}"
+                )));
+            }
+        }
+    }
+    Ok((bilan, carte))
+}

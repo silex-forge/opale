@@ -9,6 +9,13 @@ pub const CAPSET_SIZE: usize = 160;
 /// Le seul format de fil qu'Opale parle.
 pub const WIRE_FORMAT: u32 = 1;
 
+/// Plus ancien registre Vulkan admis chez l'hôte : Vulkan 1.1.0, celui des
+/// commandes d'`opale-vk`.
+pub const MIN_VK_XML: u32 = 1 << 22 | 1 << 12;
+/// Plus ancienne version de `VK_MESA_venus_protocol` admise : la plus
+/// ancienne contre laquelle Opale a été éprouvée.
+pub const MIN_VENUS_PROTOCOL: u32 = 3;
+
 /// Le jeu de capacités.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capset {
@@ -39,6 +46,14 @@ pub enum CapsetError {
     Short,
     /// Format de fil inconnu.
     WireFormat(u32),
+    /// Registre Vulkan de l'hôte plus ancien que [`MIN_VK_XML`].
+    Registry(u32),
+    /// `VK_EXT_command_serialization` absente (version 0).
+    Serialization(u32),
+    /// `VK_MESA_venus_protocol` plus ancienne que [`MIN_VENUS_PROTOCOL`].
+    Protocol(u32),
+    /// Une seule ligne de temps : la file d'Opale n'aurait pas la sienne.
+    NoTimelines,
     /// Pas de mémoire partagée : ni anneau, ni réponses.
     NoSharedMemory,
     /// Mode « mémoire de l'invité » : Opale ne le parle pas.
@@ -81,6 +96,18 @@ impl Capset {
         if capset.wire_format_version != WIRE_FORMAT {
             return Err(CapsetError::WireFormat(capset.wire_format_version));
         }
+        if capset.vk_xml_version < MIN_VK_XML {
+            return Err(CapsetError::Registry(capset.vk_xml_version));
+        }
+        if capset.command_serialization_version == 0 {
+            return Err(CapsetError::Serialization(0));
+        }
+        if capset.venus_protocol_version < MIN_VENUS_PROTOCOL {
+            return Err(CapsetError::Protocol(capset.venus_protocol_version));
+        }
+        if !capset.supports_multiple_timelines {
+            return Err(CapsetError::NoTimelines);
+        }
         if !capset.supports_blob_id_0 {
             return Err(CapsetError::NoSharedMemory);
         }
@@ -88,6 +115,19 @@ impl Capset {
             return Err(CapsetError::GuestVram);
         }
         Ok(capset)
+    }
+}
+
+impl Capset {
+    /// L'hôte sait relayer l'extension de ce numéro. Opale n'en exige
+    /// aucune (Vulkan 1.1 du cœur) ; qui en voudra une la demandera ici
+    /// avant de s'en servir.
+    #[must_use]
+    pub fn has_extension(&self, number: u32) -> bool {
+        let word = usize::try_from(number / 32)
+            .ok()
+            .and_then(|i| self.extension_mask.get(i));
+        word.is_some_and(|w| w >> (number % 32) & 1 != 0)
     }
 }
 

@@ -2,9 +2,11 @@
 //! celui des encodeurs que le générateur de référence de venus-protocol
 //! (`vn_protocol.py`, révision des XML épinglés) produit pour le pilote.
 //!
-//! `reference/vecteurs.txt` a été écrit sur l'hôte par ces encodeurs C
-//! appliqués aux valeurs que chaque essai reconstruit ici (procédure : README,
-//! « Flux de référence »). Le fichier n'est pas régénéré par la porte.
+//! `reference/vecteurs.txt` est écrit par ces encodeurs C appliqués aux
+//! valeurs que chaque essai reconstruit ici : `reference/harnais/vecteurs.c`,
+//! rejoué par `reference/regenerer.sh` (hors de la porte : il lui faut le
+//! générateur de référence et un compilateur C). Chaque commande de la liste
+//! blanche y a son flux.
 
 // Fichier d'essais : paniquer est sa façon d'échouer.
 #![allow(
@@ -47,10 +49,62 @@ fn check(name: &str, write: impl FnOnce(&mut Encoder<'_>) -> Result<(), EncodeEr
 const DEVICE: VkDevice = VkDevice(4);
 const BUFFER: VkCommandBuffer = VkCommandBuffer(17);
 
+/// Le nom des commandes de la liste blanche.
+fn whitelist() -> Vec<&'static str> {
+    include_str!("../../../outils/opale-gen/liste-blanche.txt")
+        .lines()
+        .filter_map(|l| l.strip_prefix("commande "))
+        .map(str::trim)
+        .collect()
+}
+
 #[test]
-fn every_vector_has_its_test() {
-    // Un vecteur ajouté au fichier sans essai ici passerait inaperçu.
-    assert_eq!(VECTORS.lines().count(), 23);
+fn every_whitelisted_command_has_a_reference_stream() {
+    // Une commande n'entre dans la liste blanche qu'avec son flux.
+    // (le flux peut porter une variante : `vkX.compte`).
+    let names: Vec<&str> = VECTORS
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .collect();
+    let commands: Vec<&str> = names.iter().filter_map(|n| n.split('.').next()).collect();
+    assert_eq!(whitelist().len(), 63);
+    for command in whitelist() {
+        assert!(
+            commands.contains(&command),
+            "{command} est dans la liste blanche sans flux de référence"
+        );
+    }
+    // Et un flux ne sert qu'une commande de la liste.
+    for name in &names {
+        let command = name.split('.').next().unwrap();
+        assert!(
+            whitelist().contains(&command),
+            "le flux « {name} » n'est celui d'aucune commande de la liste blanche"
+        );
+    }
+}
+
+#[test]
+fn every_reference_stream_is_compared() {
+    // Un flux du fichier que cet essai ne comparerait pas passerait
+    // inaperçu : chaque nom doit être demandé, tel quel, par un `check`.
+    let source = include_str!("reference.rs");
+    for name in VECTORS.lines().filter_map(|l| l.split(' ').next()) {
+        assert!(
+            source.contains(&format!("check(\"{name}\""))
+                || source.contains(&format!("check(\n        \"{name}\"")),
+            "le flux « {name} » n'est comparé par aucun essai"
+        );
+    }
+    // Aucun nom en double.
+    let mut names: Vec<&str> = VECTORS
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .collect();
+    names.sort_unstable();
+    let before = names.len();
+    names.dedup();
+    assert_eq!(names.len(), before);
 }
 
 #[test]
@@ -193,11 +247,10 @@ fn a_slice_that_disagrees_with_its_count_is_refused() {
     };
     let mut buffer = [0u8; 256];
     let mut enc = Encoder::new(&mut buffer);
-    // `codeSize / 4` n'est pas un simple compte : la longueur de la tranche
-    // fait foi, rien n'est refusé ici.
+    // `codeSize / 4` : trois mots ne font pas huit octets.
     assert_eq!(
         vk_create_shader_module(&mut enc, 0, DEVICE, &info, &VkShaderModule(1)),
-        Ok(())
+        Err(EncodeError::Count)
     );
     let queues = [VkDeviceQueueCreateInfo::default()];
     let info = VkDeviceCreateInfo {
@@ -500,56 +553,303 @@ fn recording_and_submission() {
 }
 
 #[test]
-fn replies_are_decoded_and_hostile_ones_refused() {
-    // Réponse à vkEnumeratePhysicalDevices : type, VK_SUCCESS, compte 2,
-    // tableau de deux poignées.
-    let mut reply = Vec::new();
-    for word in [2u32, 0, 1, 0, 2, 2, 0, 2, 0, 3, 0] {
-        reply.extend_from_slice(&word.to_le_bytes());
-    }
-    let mut count = 0;
-    let mut devices = [VkPhysicalDevice(0); 2];
-    let mut dec = Decoder::new(&reply);
-    assert_eq!(
-        vk_enumerate_physical_devices_reply(&mut dec, &mut count, &mut devices),
-        Ok(VK_SUCCESS)
-    );
-    assert_eq!(
-        (count, devices),
-        (2, [VkPhysicalDevice(2), VkPhysicalDevice(3)])
-    );
-    assert_eq!(dec.remaining(), 0);
+fn destructions_and_simple_calls() {
+    check("vkDestroyInstance", |e| {
+        vk_destroy_instance(e, 0, VkInstance(1))
+    });
+    check("vkDestroyDevice", |e| vk_destroy_device(e, 0, DEVICE));
+    check("vkFreeMemory", |e| {
+        vk_free_memory(e, 0, DEVICE, VkDeviceMemory(9))
+    });
+    check("vkDestroyBuffer", |e| {
+        vk_destroy_buffer(e, 0, DEVICE, VkBuffer(21))
+    });
+    check("vkDestroyImage", |e| {
+        vk_destroy_image(e, 0, DEVICE, VkImage(10))
+    });
+    check("vkDestroyImageView", |e| {
+        vk_destroy_image_view(e, 0, DEVICE, VkImageView(23))
+    });
+    check("vkDestroySampler", |e| {
+        vk_destroy_sampler(e, 0, DEVICE, VkSampler(22))
+    });
+    check("vkDestroyShaderModule", |e| {
+        vk_destroy_shader_module(e, 0, DEVICE, VkShaderModule(11))
+    });
+    check("vkDestroyRenderPass", |e| {
+        vk_destroy_render_pass(e, 0, DEVICE, VkRenderPass(12))
+    });
+    check("vkDestroyFramebuffer", |e| {
+        vk_destroy_framebuffer(e, 0, DEVICE, VkFramebuffer(16))
+    });
+    check("vkDestroyDescriptorSetLayout", |e| {
+        vk_destroy_descriptor_set_layout(e, 0, DEVICE, VkDescriptorSetLayout(25))
+    });
+    check("vkDestroyPipelineLayout", |e| {
+        vk_destroy_pipeline_layout(e, 0, DEVICE, VkPipelineLayout(14))
+    });
+    check("vkDestroyPipeline", |e| {
+        vk_destroy_pipeline(e, 0, DEVICE, VkPipeline(15))
+    });
+    check("vkDestroyDescriptorPool", |e| {
+        vk_destroy_descriptor_pool(e, 0, DEVICE, VkDescriptorPool(27))
+    });
+    check("vkDestroyCommandPool", |e| {
+        vk_destroy_command_pool(e, 0, DEVICE, VkCommandPool(20))
+    });
+    check("vkDestroyFence", |e| {
+        vk_destroy_fence(e, 0, DEVICE, VkFence(19))
+    });
+    check("vkBindBufferMemory", |e| {
+        vk_bind_buffer_memory(e, 1, DEVICE, VkBuffer(21), VkDeviceMemory(9), 4096)
+    });
+    check("vkBindImageMemory", |e| {
+        vk_bind_image_memory(e, 1, DEVICE, VkImage(10), VkDeviceMemory(9), 8192)
+    });
+    check("vkResetFences", |e| {
+        vk_reset_fences(e, 1, DEVICE, 1, &[VkFence(19)])
+    });
+    check("vkGetFenceStatus", |e| {
+        vk_get_fence_status(e, 1, DEVICE, VkFence(19))
+    });
+    check("vkSeekReplyCommandStreamMESA", |e| {
+        vk_seek_reply_command_stream_mesa(e, 0, 0x1234)
+    });
+}
 
-    // L'hôte annonce plus que ce que l'appelant peut recevoir.
-    let mut one = [VkPhysicalDevice(0); 1];
-    assert_eq!(
-        vk_enumerate_physical_devices_reply(&mut Decoder::new(&reply), &mut count, &mut one),
-        Err(DecodeError::Count)
-    );
-    // Le compte et le tableau se contredisent.
-    let mut lying = reply.clone();
-    lying[16] = 1;
-    assert_eq!(
-        vk_enumerate_physical_devices_reply(&mut Decoder::new(&lying), &mut count, &mut devices),
-        Err(DecodeError::Count)
-    );
-    // Réponse à une autre commande.
-    let mut other = reply.clone();
-    other[0] = 3;
-    assert_eq!(
-        vk_enumerate_physical_devices_reply(&mut Decoder::new(&other), &mut count, &mut devices),
-        Err(DecodeError::Type)
-    );
-    // Réponse coupée, à chaque longueur.
-    for cut in 0..reply.len() {
-        assert_eq!(
-            vk_enumerate_physical_devices_reply(
-                &mut Decoder::new(&reply[..cut]),
-                &mut count,
-                &mut devices
-            ),
-            Err(DecodeError::Short),
-            "coupée à {cut}"
-        );
-    }
+#[test]
+fn queries() {
+    let blank = [VkQueueFamilyProperties::default(); 3];
+    check("vkGetPhysicalDeviceQueueFamilyProperties", |e| {
+        vk_get_physical_device_queue_family_properties(e, 1, VkPhysicalDevice(2), &3, &blank)
+    });
+    check("vkGetPhysicalDeviceQueueFamilyProperties.compte", |e| {
+        vk_get_physical_device_queue_family_properties(e, 1, VkPhysicalDevice(2), &3, &[])
+    });
+    let requirements = VkMemoryRequirements::default();
+    check("vkGetBufferMemoryRequirements", |e| {
+        vk_get_buffer_memory_requirements(e, 1, DEVICE, VkBuffer(21), &requirements)
+    });
+    check("vkGetImageMemoryRequirements", |e| {
+        vk_get_image_memory_requirements(e, 1, DEVICE, VkImage(10), &requirements)
+    });
+}
+
+#[test]
+fn buffers_views_samplers_and_framebuffers() {
+    let info = VkBufferCreateInfo {
+        size: 65536,
+        usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
+        ..Default::default()
+    };
+    check("vkCreateBuffer", |e| {
+        vk_create_buffer(e, 1, DEVICE, &info, &VkBuffer(21))
+    });
+    let info = VkImageViewCreateInfo {
+        flags: 0,
+        image: VkImage(10),
+        view_type: VK_IMAGE_VIEW_TYPE_2D,
+        format: VK_FORMAT_B8G8R8A8_UNORM,
+        components: VkComponentMapping {
+            r: VK_COMPONENT_SWIZZLE_R,
+            g: VK_COMPONENT_SWIZZLE_G,
+            b: VK_COMPONENT_SWIZZLE_B,
+            a: VK_COMPONENT_SWIZZLE_A,
+        },
+        subresource_range: VkImageSubresourceRange {
+            aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        },
+    };
+    check("vkCreateImageView", |e| {
+        vk_create_image_view(e, 1, DEVICE, &info, &VkImageView(23))
+    });
+    let info = VkSamplerCreateInfo {
+        flags: 0,
+        mag_filter: VK_FILTER_NEAREST,
+        min_filter: VK_FILTER_LINEAR,
+        mipmap_mode: VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        address_mode_u: VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        address_mode_v: VK_SAMPLER_ADDRESS_MODE_REPEAT,
+        address_mode_w: VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+        mip_lod_bias: 0.5,
+        anisotropy_enable: 0,
+        max_anisotropy: 1.0,
+        compare_enable: 0,
+        compare_op: VK_COMPARE_OP_ALWAYS,
+        min_lod: 0.25,
+        max_lod: 8.0,
+        border_color: VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+        unnormalized_coordinates: 0,
+    };
+    check("vkCreateSampler", |e| {
+        vk_create_sampler(e, 1, DEVICE, &info, &VkSampler(22))
+    });
+    let views = [VkImageView(23)];
+    let info = VkFramebufferCreateInfo {
+        flags: 0,
+        render_pass: VkRenderPass(12),
+        attachment_count: 1,
+        p_attachments: &views,
+        width: 256,
+        height: 128,
+        layers: 1,
+    };
+    check("vkCreateFramebuffer", |e| {
+        vk_create_framebuffer(e, 1, DEVICE, &info, &VkFramebuffer(16))
+    });
+}
+
+#[test]
+fn descriptors_and_layouts() {
+    let binding = |binding, descriptor_type| VkDescriptorSetLayoutBinding {
+        binding,
+        descriptor_type,
+        descriptor_count: 1,
+        stage_flags: VK_SHADER_STAGE_FRAGMENT_BIT,
+        p_immutable_samplers: &[],
+    };
+    let bindings = [
+        binding(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE),
+        binding(1, VK_DESCRIPTOR_TYPE_SAMPLER),
+    ];
+    let info = VkDescriptorSetLayoutCreateInfo {
+        flags: 0,
+        binding_count: 2,
+        p_bindings: &bindings,
+    };
+    let layouts = [VkDescriptorSetLayout(25), VkDescriptorSetLayout(26)];
+    check("vkCreateDescriptorSetLayout", |e| {
+        vk_create_descriptor_set_layout(e, 1, DEVICE, &info, &layouts[0])
+    });
+    let ranges = [VkPushConstantRange {
+        stage_flags: VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        offset: 0,
+        size: 48,
+    }];
+    let info = VkPipelineLayoutCreateInfo {
+        flags: 0,
+        set_layout_count: 2,
+        p_set_layouts: &layouts,
+        push_constant_range_count: 1,
+        p_push_constant_ranges: &ranges,
+    };
+    check("vkCreatePipelineLayout", |e| {
+        vk_create_pipeline_layout(e, 1, DEVICE, &info, &VkPipelineLayout(14))
+    });
+    let sizes = [
+        VkDescriptorPoolSize {
+            r#type: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+            descriptor_count: 66,
+        },
+        VkDescriptorPoolSize {
+            r#type: VK_DESCRIPTOR_TYPE_SAMPLER,
+            descriptor_count: 1,
+        },
+    ];
+    let info = VkDescriptorPoolCreateInfo {
+        flags: 0,
+        max_sets: 67,
+        pool_size_count: 2,
+        p_pool_sizes: &sizes,
+    };
+    check("vkCreateDescriptorPool", |e| {
+        vk_create_descriptor_pool(e, 1, DEVICE, &info, &VkDescriptorPool(27))
+    });
+    let info = VkDescriptorSetAllocateInfo {
+        descriptor_pool: VkDescriptorPool(27),
+        descriptor_set_count: 2,
+        p_set_layouts: &layouts,
+    };
+    let sets = [VkDescriptorSet(24), VkDescriptorSet(28)];
+    check("vkAllocateDescriptorSets", |e| {
+        vk_allocate_descriptor_sets(e, 1, DEVICE, &info, &sets)
+    });
+    check("vkCmdBindDescriptorSets", |e| {
+        vk_cmd_bind_descriptor_sets(
+            e,
+            0,
+            BUFFER,
+            VK_PIPELINE_BIND_POINT_GRAPHICS,
+            VkPipelineLayout(14),
+            0,
+            2,
+            &sets,
+            0,
+            &[],
+        )
+    });
+}
+
+#[test]
+fn pools_recording_and_fences() {
+    let info = VkCommandPoolCreateInfo {
+        flags: VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        queue_family_index: 3,
+    };
+    check("vkCreateCommandPool", |e| {
+        vk_create_command_pool(e, 1, DEVICE, &info, &VkCommandPool(20))
+    });
+    let info = VkCommandBufferBeginInfo {
+        flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        p_inheritance_info: None,
+    };
+    check("vkBeginCommandBuffer", |e| {
+        vk_begin_command_buffer(e, 1, BUFFER, &info)
+    });
+    check("vkCmdBindPipeline", |e| {
+        vk_cmd_bind_pipeline(
+            e,
+            0,
+            BUFFER,
+            VK_PIPELINE_BIND_POINT_GRAPHICS,
+            VkPipeline(15),
+        )
+    });
+    check("vkCmdDraw", |e| vk_cmd_draw(e, 0, BUFFER, 4, 1, 2, 3));
+    check("vkCmdEndRenderPass", |e| {
+        vk_cmd_end_render_pass(e, 0, BUFFER)
+    });
+    let regions = [VkBufferImageCopy {
+        buffer_offset: 16,
+        buffer_row_length: 32,
+        buffer_image_height: 8,
+        image_subresource: VkImageSubresourceLayers {
+            aspect_mask: VK_IMAGE_ASPECT_COLOR_BIT,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        },
+        image_offset: VkOffset3D { x: 1, y: 2, z: 0 },
+        image_extent: VkExtent3D {
+            width: 30,
+            height: 6,
+            depth: 1,
+        },
+    }];
+    check("vkCmdCopyBufferToImage", |e| {
+        vk_cmd_copy_buffer_to_image(
+            e,
+            0,
+            BUFFER,
+            VkBuffer(21),
+            VkImage(10),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            &regions,
+        )
+    });
+    check("vkEndCommandBuffer", |e| {
+        vk_end_command_buffer(e, 1, BUFFER)
+    });
+    let info = VkFenceCreateInfo {
+        flags: VK_FENCE_CREATE_SIGNALED_BIT,
+    };
+    check("vkCreateFence", |e| {
+        vk_create_fence(e, 1, DEVICE, &info, &VkFence(19))
+    });
 }

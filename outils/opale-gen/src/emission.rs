@@ -309,7 +309,14 @@ fn put_partial(wire: &Wire, value: &str) -> Option<String> {
 fn get(name: &str, wire: &Wire, place: &str) -> String {
     match wire {
         Wire::Prim(p) => format!("{place} = dec.{p}()?;"),
-        Wire::Handle => format!("{place} = {name}(dec.u64()?);"),
+        // L'identifiant d'un objet est choisi par l'invité : l'hôte ne peut
+        // que le redire. Comme le pilote de référence, on refuse qu'il en
+        // donne un autre, au lieu de le laisser écraser le nôtre.
+        Wire::Handle => {
+            let _ = name;
+            let place = place.strip_prefix('*').unwrap_or(place);
+            format!("if dec.u64()? != {place}.0 {{ return Err(DecodeError::Handle); }}")
+        }
         Wire::Struct | Wire::Union => format!("{place}.decode(dec)?;"),
     }
 }
@@ -347,6 +354,73 @@ impl Gen<'_> {
         }
     }
 
+    /// L'expression, sur 64 bits, d'une variable sœur entière.
+    fn wide(&self, name: &str, siblings: &[Var], prefix: &str) -> Option<String> {
+        let (value, prim) = self.sibling_count(name, siblings, prefix)?;
+        Some(if prim == "u64" {
+            value
+        } else {
+            format!("u64::from({value})")
+        })
+    }
+
+    /// Le contrôle de la longueur d'une tranche contre ce que le registre en
+    /// dit (`len`) : un compte frère, un membre d'une structure sœur
+    /// (`pInfo->count`), ou l'une des deux expressions du registre
+    /// (`taille / n`, `(bits + a) / n`). `None` : `len` ne se contrôle pas
+    /// (chaîne terminée par zéro).
+    fn length_check(
+        &self,
+        len: &str,
+        siblings: &[Var],
+        prefix: &str,
+        place: &str,
+    ) -> Option<String> {
+        if let Some((count, prim)) = self.sibling_count(len, siblings, prefix) {
+            return Some(count_check(place, &count, prim, "EncodeError"));
+        }
+        let name = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric());
+        // `pInfo->count` : le compte est un membre d'une structure sœur.
+        if let Some((owner, member)) = len.split_once("->")
+            && name(owner)
+            && name(member)
+            && siblings.iter().any(|s| s.name == owner)
+        {
+            let count = format!("{prefix}{}.{}", snake(owner), snake(member));
+            return Some(count_check(place, &count, "u32", "EncodeError"));
+        }
+        // `taille / n` : la tranche a exactement `taille / n` éléments, et
+        // `taille` est un multiple de `n`.
+        if let Some((size, unit)) = len.split_once(" / ")
+            && name(size)
+            && unit.parse::<u64>().is_ok()
+            && siblings.iter().any(|s| s.name == size)
+        {
+            let wide = self.wide(size, siblings, prefix)?;
+            return Some(format!(
+                "if u64::try_from({place}.len()).ok().and_then(|n| n.checked_mul({unit})) != Some({wide}) {{ return Err(EncodeError::Count); }}"
+            ));
+        }
+        // `(bits + a) / n` : une tranche non vide a ce nombre de mots.
+        if let Some((sum, unit)) = len.split_once(") / ")
+            && let Some((bits, add)) = sum.strip_prefix('(').and_then(|s| s.split_once(" + "))
+            && name(bits)
+            && add.parse::<u64>().is_ok()
+            && unit.parse::<u64>().is_ok()
+            && siblings.iter().any(|s| s.name == bits)
+        {
+            // Les deux formes du registre arrondissent au mot supérieur.
+            if add.parse::<u64>().ok().and_then(|a| a.checked_add(1)) != unit.parse::<u64>().ok() {
+                return None;
+            }
+            let wide = self.wide(bits, siblings, prefix)?;
+            return Some(format!(
+                "if !{place}.is_empty() && u64::try_from({place}.len()) != Ok({wide}.div_ceil({unit})) {{ return Err(EncodeError::Count); }}"
+            ));
+        }
+        None
+    }
+
     /// Lignes d'encodage d'un membre ou d'un paramètre d'entrée. `place` :
     /// l'expression de la valeur ; `prefix` : devant le nom d'un compte.
     fn encode_var(
@@ -358,10 +432,7 @@ impl Gen<'_> {
         in_struct: bool,
     ) -> Res<Vec<String>> {
         let mut out = Vec::new();
-        let check = |len: &str| {
-            self.sibling_count(len, siblings, prefix)
-                .map(|(count, prim)| count_check(place, &count, prim, "EncodeError"))
-        };
+        let check = |len: &str| self.length_check(len, siblings, prefix, place);
         match self.shape(var, in_struct)? {
             Shape::Next => {}
             Shape::Allocator => out.push("enc.simple_pointer(false)?;".to_string()),
@@ -765,6 +836,15 @@ impl Gen<'_> {
                         "if !dec.simple_pointer()? { return Err(DecodeError::Pointer); }"
                             .to_string(),
                     );
+                    if is_count(p) {
+                        // Un compte dit par l'hôte : borné, même quand
+                        // aucun tableau ne le contredit.
+                        reply_lines.push(get(&inner, &wire, &format!("*{ident}")));
+                        reply_lines.push(format!(
+                            "if u64::from(*{ident}) > MAX_REPLY_COUNT {{ return Err(DecodeError::Count); }}"
+                        ));
+                        continue;
+                    }
                     reply_lines.push(match wire {
                         Wire::Struct => format!("{ident}.decode(dec)?;"),
                         _ => get(&inner, &wire, &format!("*{ident}")),
@@ -772,10 +852,7 @@ impl Gen<'_> {
                 }
                 Shape::Array(len) => {
                     let _ = write!(args, ", {ident}: &[{rust}]");
-                    lines.extend(
-                        self.sibling_count(&len, params, "")
-                            .map(|(count, prim)| count_check(&ident, &count, prim, "EncodeError")),
-                    );
+                    lines.extend(self.length_check(&len, params, "", &ident));
                     lines.push(format!("enc.array_size({ident}.len())?;"));
                     if let Some(line) = put_partial(&wire, "value") {
                         lines.push(format!("for value in {ident} {{ {line} }}"));
@@ -902,7 +979,7 @@ pub fn generate(reg: &Registry, list: &Whitelist, banner: &str) -> Result<String
     let _ = writeln!(out, "#![allow(non_upper_case_globals)]\n");
     let _ = writeln!(
         out,
-        "use crate::cs::{{DecodeError, Decoder, EncodeError, Encoder}};\n"
+        "use crate::cs::{{DecodeError, Decoder, EncodeError, Encoder, MAX_REPLY_COUNT}};\n"
     );
 
     // Types simples.

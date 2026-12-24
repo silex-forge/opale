@@ -198,9 +198,12 @@ impl Shared for Mapping {
         if offset.checked_add(bytes.len())? > self.len {
             return None;
         }
-        // SAFETY: la destination est dans la projection (vérifié), la source
-        // est une tranche à nous, et les deux ne se recouvrent pas.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.ptr.add(offset), bytes.len()) };
+        for (i, byte) in bytes.iter().enumerate() {
+            // SAFETY: `offset + i` est dans la projection (vérifié). L'écriture
+            // est volatile : un autre processus lit cette mémoire, le
+            // compilateur ne doit rien supposer de ce qu'elle contient.
+            unsafe { self.ptr.add(offset + i).write_volatile(*byte) };
+        }
         Some(())
     }
 
@@ -208,11 +211,14 @@ impl Shared for Mapping {
         if offset.checked_add(out.len())? > self.len {
             return None;
         }
-        // SAFETY: la source est dans la projection (vérifié), la destination
-        // est une tranche à nous, et les deux ne se recouvrent pas. Le
-        // serveur peut écrire pendant la copie : on obtient alors des octets
-        // quelconques, que l'appelant juge de toute façon comme hostiles.
-        unsafe { std::ptr::copy_nonoverlapping(self.ptr.add(offset), out.as_mut_ptr(), out.len()) };
+        for (i, byte) in out.iter_mut().enumerate() {
+            // SAFETY: `offset + i` est dans la projection (vérifié). La
+            // lecture est volatile : le serveur peut écrire au même instant,
+            // et chaque octet n'est lu qu'une fois. On obtient alors des
+            // octets quelconques, que l'appelant juge de toute façon comme
+            // hostiles ; le compilateur, lui, ne suppose rien.
+            *byte = unsafe { self.ptr.add(offset + i).read_volatile() };
+        }
         Some(())
     }
 }

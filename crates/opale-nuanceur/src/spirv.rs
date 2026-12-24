@@ -495,11 +495,12 @@ fn body(
         Node::Select(condition, a, b) => {
             w.inst(169, &[t, id, value(condition), value(a), value(b)])
         }
-        Node::Abs(a) => ext(w, 4, &[a]),                     // FAbs
-        Node::Min(a, b) => ext(w, 37, &[a, b]),              // FMin
-        Node::Max(a, b) => ext(w, 40, &[a, b]),              // FMax
-        Node::Clamp(a, b, c) => ext(w, 43, &[a, b, c]),      // FClamp
-        Node::Mix(a, b, c) => ext(w, 46, &[a, b, c]),        // FMix
+        Node::Floor(a) => ext(w, 8, &[a]),              // Floor
+        Node::Abs(a) => ext(w, 4, &[a]),                // FAbs
+        Node::Min(a, b) => ext(w, 37, &[a, b]),         // FMin
+        Node::Max(a, b) => ext(w, 40, &[a, b]),         // FMax
+        Node::Clamp(a, b, c) => ext(w, 43, &[a, b, c]), // FClamp
+        Node::Mix(a, b, c) => ext(w, 46, &[a, b, c]),   // FMix
         Node::SmoothStep(a, b, c) => ext(w, 49, &[a, b, c]), // SmoothStep
         Node::Sample(binding, uv) => {
             let (sampler, sampled) = (id.wrapping_add(2), id.wrapping_add(3));

@@ -87,14 +87,19 @@ impl Layout {
 /// Refus de l'anneau.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
-    /// La mémoire partagée est trop petite pour la disposition.
+    /// La mémoire partagée est trop petite pour la disposition, ou une
+    /// écriture y a échoué. Définitif : l'état de l'anneau et celui de la
+    /// mémoire ne s'accordent peut-être plus.
     Memory,
+    /// La disposition n'est pas celle que [`Layout::new`] calcule.
+    Layout,
     /// Commande vide, non alignée sur quatre octets, ou plus grande que la
     /// moitié du tampon.
     Command,
     /// Pas assez de place : l'hôte n'a pas encore lu. À retenter.
     Busy,
-    /// L'hôte a renoncé (`STATUS_FATAL`).
+    /// L'hôte a renoncé (`STATUS_FATAL`). Définitif, même s'il retire le
+    /// bit.
     Fatal,
     /// L'hôte ment : `head` a reculé ou dépassé `tail`.
     Hostile,
@@ -116,12 +121,18 @@ pub struct Ring {
     layout: Layout,
     head: u32,
     tail: u32,
-    dead: bool,
+    /// Pourquoi l'anneau est perdu, s'il l'est : définitif.
+    dead: Option<RingError>,
 }
 
 impl Ring {
     /// Prépare un anneau neuf : `head`, `tail` et `status` à zéro.
     pub fn new(layout: Layout, memory: &mut impl Shared) -> Result<Self, RingError> {
+        // Une disposition écrite à la main (taille qui n'est pas une
+        // puissance de deux, mots dans le tampon) donnerait un anneau faux.
+        if Layout::new(layout.buffer_size, layout.extra_size) != Some(layout) {
+            return Err(RingError::Layout);
+        }
         for offset in [layout.head, layout.tail, layout.status] {
             memory.store(offset, 0).ok_or(RingError::Memory)?;
         }
@@ -132,7 +143,7 @@ impl Ring {
             layout,
             head: 0,
             tail: 0,
-            dead: false,
+            dead: None,
         })
     }
 
@@ -149,22 +160,34 @@ impl Ring {
         self.tail.wrapping_sub(self.head)
     }
 
+    /// Perd l'anneau pour de bon, et rend la raison.
+    fn lose(&mut self, reason: RingError) -> RingError {
+        self.dead = Some(reason);
+        reason
+    }
+
     /// Lit `status` et `head`, et les juge. Rend `status`.
+    ///
+    /// Un anneau perdu (hôte qui a renoncé, hôte menteur, mémoire en panne)
+    /// le reste : la même raison est rendue à chaque appel.
     pub fn observe(&mut self, memory: &impl Shared) -> Result<u32, RingError> {
-        if self.dead {
-            return Err(RingError::Hostile);
+        if let Some(reason) = self.dead {
+            return Err(reason);
         }
-        let status = memory.load(self.layout.status).ok_or(RingError::Memory)?;
+        let Some(status) = memory.load(self.layout.status) else {
+            return Err(self.lose(RingError::Memory));
+        };
         if status & STATUS_FATAL != 0 {
-            return Err(RingError::Fatal);
+            return Err(self.lose(RingError::Fatal));
         }
-        let head = memory.load(self.layout.head).ok_or(RingError::Memory)?;
+        let Some(head) = memory.load(self.layout.head) else {
+            return Err(self.lose(RingError::Memory));
+        };
         // Ce que l'hôte dit avoir lu depuis la dernière fois ne peut pas
         // dépasser ce qui restait à lire : cela refuse d'un coup un `head`
         // qui recule et un `head` qui dépasse `tail`.
         if head.wrapping_sub(self.head) > self.pending() {
-            self.dead = true;
-            return Err(RingError::Hostile);
+            return Err(self.lose(RingError::Hostile));
         }
         self.head = head;
         Ok(status)
@@ -200,19 +223,24 @@ impl Ring {
             .ok()
             .and_then(|at| self.layout.buffer.checked_add(at))
             .ok_or(RingError::Memory)?;
-        memory.write(offset, start).ok_or(RingError::Memory)?;
-        memory
-            .write(self.layout.buffer, rest)
-            .ok_or(RingError::Memory)?;
-        self.tail = self.tail.wrapping_add(len);
-        memory
-            .store(self.layout.tail, self.tail)
-            .ok_or(RingError::Memory)?;
+        // `tail` n'avance, ici comme chez l'hôte, que si tout est écrit ;
+        // une écriture qui échoue perd l'anneau.
+        let tail = self.tail.wrapping_add(len);
+        let written = memory
+            .write(offset, start)
+            .and_then(|()| memory.write(self.layout.buffer, rest))
+            .and_then(|()| memory.store(self.layout.tail, tail));
+        if written.is_none() {
+            return Err(self.lose(RingError::Memory));
+        }
+        self.tail = tail;
         // `status` est lu après que `tail` est écrit : un hôte qui s'endort
         // entre les deux relit `tail` avant de dormir.
-        let status = memory.load(self.layout.status).ok_or(RingError::Memory)?;
+        let Some(status) = memory.load(self.layout.status) else {
+            return Err(self.lose(RingError::Memory));
+        };
         if status & STATUS_FATAL != 0 {
-            return Err(RingError::Fatal);
+            return Err(self.lose(RingError::Fatal));
         }
         Ok(Submitted {
             seqno: self.tail,

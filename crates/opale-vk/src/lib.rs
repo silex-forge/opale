@@ -26,5 +26,5 @@ pub mod cs;
 #[rustfmt::skip]
 mod genere;
 
-pub use cs::{DecodeError, Decoder, EncodeError, Encoder};
+pub use cs::{DecodeError, Decoder, EncodeError, Encoder, MAX_REPLY_COUNT};
 pub use genere::*;

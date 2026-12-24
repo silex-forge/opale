@@ -23,9 +23,13 @@ pub const PUSH_COLOR: u8 = 32;
 /// Taille du bloc, en octets.
 pub const PUSH_SIZE: u32 = 48;
 
+/// Les trois sommets du premier triangle, en coordonnées normalisées. Un
+/// essai juge que [`SOMMET_TRIANGLE`] les calcule ; le banc en tire son
+/// image de référence.
+pub const TRIANGLE: [[f32; 2]; 3] = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
+
 /// Sommets du premier triangle, sans tampon de sommets : les trois
-/// positions sont choisies d'après le rang du sommet,
-/// (−0,5 ; −0,5), (0,5 ; −0,5), (0 ; 0,5).
+/// positions ([`TRIANGLE`]) sont choisies d'après le rang du sommet.
 pub const SOMMET_TRIANGLE: Shader<'static> = Shader {
     stage: Stage::Vertex,
     nodes: &[
@@ -93,17 +97,29 @@ pub const SOMMET_QUAD: Shader<'static> = Shader {
     outs: &[Out::Position(Id(18)), Out::Varying(0, Id(28))],
 };
 
-/// `Couche` : la texture de la couche (prémultipliée) fois l'opacité.
+/// `Couche` : la texture de la couche (prémultipliée) fois l'opacité,
+/// **arrondie au plus proche sur 8 bits dans le nuanceur** : la carte
+/// mélange alors exactement les octets que mélange la composition de
+/// référence. Le produit de deux octets divisé par 255 n'est jamais à
+/// mi-chemin de deux entiers : l'arrondi ne dépend pas de la carte.
 pub const FRAGMENT_COUCHE: Shader<'static> = Shader {
     stage: Stage::Fragment,
     nodes: &[
-        Node::Input(0, Ty::Vec2),         // 0 : coordonnées de texture
-        Node::Sample(0, Id(0)),           // 1
-        Node::Push(PUSH_COLOR, Ty::Vec4), // 2
-        Node::Extract(Id(2), 0),          // 3 : opacité
-        Node::Scale(Id(1), Id(3)),        // 4
+        Node::Input(0, Ty::Vec2),               // 0 : coordonnées de texture
+        Node::Sample(0, Id(0)),                 // 1
+        Node::Push(PUSH_COLOR, Ty::Vec4),       // 2
+        Node::Extract(Id(2), 0),                // 3 : opacité
+        Node::Scale(Id(1), Id(3)),              // 4
+        Node::F(255.0),                         // 5
+        Node::Scale(Id(4), Id(5)),              // 6 : en octets, non arrondi
+        Node::F(0.5),                           // 7
+        Node::Vec4(Id(7), Id(7), Id(7), Id(7)), // 8
+        Node::Add(Id(6), Id(8)),                // 9
+        Node::Floor(Id(9)),                     // 10 : en octets, arrondi
+        Node::F(1.0 / 255.0),                   // 11
+        Node::Scale(Id(10), Id(11)),            // 12
     ],
-    outs: &[Out::Color(Id(4))],
+    outs: &[Out::Color(Id(12))],
 };
 
 /// Tous les nuanceurs du produit, avec le nom de leur module.
@@ -112,6 +128,14 @@ pub const TOUS: [(&str, Shader<'static>); 4] = [
     ("fragment-aplat", FRAGMENT_APLAT),
     ("sommet-quad", SOMMET_QUAD),
     ("fragment-couche", FRAGMENT_COUCHE),
+];
+
+/// Les pipelines du produit : nom, étage des sommets, étage des fragments.
+/// Chacun est jugé par [`crate::link`].
+pub const PIPELINES: [(&str, Shader<'static>, Shader<'static>); 3] = [
+    ("triangle", SOMMET_TRIANGLE, FRAGMENT_APLAT),
+    ("aplat", SOMMET_QUAD, FRAGMENT_APLAT),
+    ("couche", SOMMET_QUAD, FRAGMENT_COUCHE),
 ];
 
 /// Module SPIR-V commité de [`SOMMET_TRIANGLE`].
@@ -189,6 +213,7 @@ mod tests {
                 Node::Less(a, b) => [f32::from(u8::from(x(a) < x(b))), 0.0, 0.0, 0.0],
                 Node::Select(c, a, b) => [if x(c) != 0.0 { x(a) } else { x(b) }, 0.0, 0.0, 0.0],
                 Node::Sample(_, _) => world.texel,
+                Node::Floor(a) => v[a.0 as usize].map(f32::floor),
                 ref other => panic!("nœud non interprété : {other:?}"),
             };
             v.push(value);
@@ -221,14 +246,8 @@ mod tests {
         let corners: Vec<Value> = (0..3)
             .map(|i| out(&SOMMET_TRIANGLE, &world(i), 0))
             .collect();
-        assert_eq!(
-            corners,
-            [
-                [-0.5, -0.5, 0.0, 1.0],
-                [0.5, -0.5, 0.0, 1.0],
-                [0.0, 0.5, 0.0, 1.0]
-            ]
-        );
+        assert_eq!(corners, TRIANGLE.map(|[x, y]| [x, y, 0.0, 1.0]));
+        assert_eq!(TRIANGLE, [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]]);
     }
 
     #[test]
@@ -258,12 +277,29 @@ mod tests {
     #[test]
     fn the_fill_is_its_colour_and_the_layer_its_texel_times_its_opacity() {
         assert_eq!(out(&FRAGMENT_APLAT, &world(0), 0), [0.5, 0.25, 0.125, 0.5]);
-        // Opacité : première composante du membre de couleur, ici 0,5.
-        assert_eq!(out(&FRAGMENT_COUCHE, &world(0), 0), [0.4, 0.2, 0.1, 0.5]);
+        // Opacité : première composante du membre de couleur, ici 0,5 ;
+        // le produit sort en octets entiers (204, 102, 51, 255 → 102, 51, 26, 128).
+        let layer = out(&FRAGMENT_COUCHE, &world(0), 0).map(|c| (c * 255.0).round());
+        assert_eq!(layer, [102.0, 51.0, 26.0, 128.0]);
+    }
+
+    /// La couche rend un multiple exact de 1/255 : le produit texel ×
+    /// opacité est arrondi au plus proche **dans le nuanceur**, comme le fait
+    /// la composition de référence, et non laissé au mélange de la carte.
+    #[test]
+    fn the_layer_rounds_its_product_to_eight_bits() {
+        let mut w = world(0);
+        // 3 × 128 / 255 = 1,506 → 2 ; 255 × 128 / 255 = 128 ; 100 × 128 / 255 = 50,2 → 50.
+        w.texel = [3.0 / 255.0, 1.0, 100.0 / 255.0, 1.0];
+        w.push[8] = 128.0 / 255.0;
+        let out = out(&FRAGMENT_COUCHE, &w, 0).map(|c| c * 255.0);
+        for (got, wanted) in out.iter().zip([2.0, 128.0, 50.0, 128.0]) {
+            assert!((got - wanted).abs() < 1e-3, "{out:?}");
+        }
     }
 
     #[test]
-    fn both_stages_of_a_pipeline_agree_on_the_push_block() {
+    fn every_shader_reads_only_the_three_members_of_the_block() {
         for (_, shader) in TOUS {
             let checked = shader.check().unwrap();
             assert!(checked.push_size() <= PUSH_SIZE);

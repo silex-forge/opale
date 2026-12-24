@@ -1,0 +1,19 @@
+[package]
+name = "opale-essai"
+description = "Outil de l'hôte : scènes au hasard et composition de référence, communes aux essais de la carte logicielle et au banc de la carte réelle. Jamais livré."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Outil de l'hôte : `std`, et les lints de panique du produit ne s'y
+# appliquent pas.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+
+[dependencies]
+opale-rendu.workspace = true
+opale-scene.workspace = true

@@ -22,9 +22,10 @@ const MAX_ALLOCATION: u64 = 64 << 20;
 /// Essais de lecture de la barrière, espacés de 5 ms : 30 s en tout.
 const FENCE_TRIES: u32 = 6000;
 
-/// L'image de référence : le triangle de sommets (64 ; 64), (192 ; 64) et
-/// (128 ; 192) en pixels — ceux du nuanceur `sommet-triangle` sur une image
-/// de 256 pixels —, échantillonné au centre de chaque pixel.
+/// L'image de référence : le triangle dont les sommets sont ceux que le
+/// nuanceur `sommet-triangle` calcule (`opale_nuanceur::nuanceurs::TRIANGLE`,
+/// jugé là-bas contre le nuanceur) — (64 ; 64), (192 ; 64) et (128 ; 192) en
+/// pixels sur une image de 256 —, échantillonné au centre de chaque pixel.
 ///
 /// Aucun centre de pixel n'est sur une arête (un essai le vérifie) : la
 /// règle de remplissage des arêtes ne joue pas, et l'image attendue d'une
@@ -47,7 +48,14 @@ pub fn reference() -> Vec<u32> {
 /// centres sont alors des entiers impairs) ; toutes positives à l'intérieur.
 fn edges(x: u32, y: u32) -> [i64; 3] {
     let (px, py) = (i64::from(2 * x + 1), i64::from(2 * y + 1));
-    let v = [(128i64, 128i64), (384, 128), (256, 384)];
+    // Les sommets du nuanceur, des coordonnées normalisées aux demi-pixels :
+    // (n + 1) × côté. Exact : le côté est une puissance de deux.
+    let v = opale_nuanceur::nuanceurs::TRIANGLE.map(|[x, y]| {
+        (
+            ((x + 1.0) * SIDE as f32) as i64,
+            ((y + 1.0) * SIDE as f32) as i64,
+        )
+    });
     [0, 1, 2].map(|i| {
         let (a, b) = (v[i], v[(i + 1) % 3]);
         (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0)
@@ -134,7 +142,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         p_application_info: Some(&app),
         ..Default::default()
     };
-    let mut made = VkInstance(0);
+    let mut made = instance;
     let result = s.call(
         "vkCreateInstance",
         |e, f| vk_create_instance(e, f, &info, &instance),
@@ -259,7 +267,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         p_queue_create_infos: &queues,
         ..Default::default()
     };
-    let mut made = VkDevice(0);
+    let mut made = device;
     let result = s.call(
         "vkCreateDevice",
         |e, f| vk_create_device(e, f, physical, &info, &device),
@@ -278,7 +286,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         queue_family_index: family,
         queue_index: 0,
     };
-    let mut made = VkQueue(0);
+    let mut made = queue;
     s.call(
         "vkGetDeviceQueue2",
         |e, f| vk_get_device_queue2(e, f, device, &info, &queue),
@@ -304,7 +312,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         initial_layout: VK_IMAGE_LAYOUT_UNDEFINED,
         ..Default::default()
     };
-    let mut made = VkImage(0);
+    let mut made = image;
     let result = s.call(
         "vkCreateImage",
         |e, f| vk_create_image(e, f, device, &info, &image),
@@ -338,7 +346,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         allocation_size: needs.size,
         memory_type_index: kind,
     };
-    let mut made = VkDeviceMemory(0);
+    let mut made = image_memory;
     let result = s.call(
         "vkAllocateMemory (image)",
         |e, f| vk_allocate_memory(e, f, device, &info, &image_memory),
@@ -366,7 +374,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         },
         ..Default::default()
     };
-    let mut made = VkImageView(0);
+    let mut made = view;
     let result = s.call(
         "vkCreateImageView",
         |e, f| vk_create_image_view(e, f, device, &info, &view),
@@ -404,7 +412,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         p_subpasses: &subpasses,
         ..Default::default()
     };
-    let mut made = VkRenderPass(0);
+    let mut made = render_pass;
     let result = s.call(
         "vkCreateRenderPass",
         |e, f| vk_create_render_pass(e, f, device, &info, &render_pass),
@@ -423,7 +431,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         layers: 1,
         ..Default::default()
     };
-    let mut made = VkFramebuffer(0);
+    let mut made = framebuffer;
     let result = s.call(
         "vkCreateFramebuffer",
         |e, f| vk_create_framebuffer(e, f, device, &info, &framebuffer),
@@ -445,7 +453,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
             p_code: &code,
         };
         let what = format!("vkCreateShaderModule ({name})");
-        let mut made = VkShaderModule(0);
+        let mut made = *module;
         let result = s.call(
             &what,
             |e, f| vk_create_shader_module(e, f, device, &info, module),
@@ -465,7 +473,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         p_push_constant_ranges: &ranges,
         ..Default::default()
     };
-    let mut made = VkPipelineLayout(0);
+    let mut made = layout;
     let result = s.call(
         "vkCreatePipelineLayout",
         |e, f| vk_create_pipeline_layout(e, f, device, &info, &layout),
@@ -558,7 +566,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         base_pipeline_index: -1,
         ..Default::default()
     }];
-    let mut made = [VkPipeline(0)];
+    let mut made = [pipeline];
     let result = s.call(
         "vkCreateGraphicsPipelines",
         |e, f| {
@@ -577,7 +585,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
         ..Default::default()
     };
-    let mut made = VkBuffer(0);
+    let mut made = buffer;
     let result = s.call(
         "vkCreateBuffer",
         |e, f| vk_create_buffer(e, f, device, &info, &buffer),
@@ -613,7 +621,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         allocation_size: needs.size,
         memory_type_index: kind,
     };
-    let mut made = VkDeviceMemory(0);
+    let mut made = buffer_memory;
     let result = s.call(
         "vkAllocateMemory (relecture)",
         |e, f| vk_allocate_memory(e, f, device, &info, &buffer_memory),
@@ -647,7 +655,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         flags: 0,
         queue_family_index: family,
     };
-    let mut made = VkCommandPool(0);
+    let mut made = pool;
     let result = s.call(
         "vkCreateCommandPool",
         |e, f| vk_create_command_pool(e, f, device, &info, &pool),
@@ -660,7 +668,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
         command_buffer_count: 1,
     };
-    let mut made = [VkCommandBuffer(0)];
+    let mut made = [commands];
     let result = s.call(
         "vkAllocateCommandBuffers",
         |e, f| vk_allocate_command_buffers(e, f, device, &info, &[commands]),
@@ -746,7 +754,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
     // --- Soumission, puis attente bornée par la barrière.
     let fence = VkFence(s.id());
     let info = VkFenceCreateInfo::default();
-    let mut made = VkFence(0);
+    let mut made = fence;
     let result = s.call(
         "vkCreateFence",
         |e, f| vk_create_fence(e, f, device, &info, &fence),
@@ -823,6 +831,14 @@ mod tests {
         let image = reference();
         let at = |x: u32, y: u32| image[(y * SIDE + x) as usize];
         assert_eq!(image.len(), 65_536);
+        // Les sommets viennent du nuanceur : (64 ; 64), (192 ; 64),
+        // (128 ; 192) en pixels, soit le double en demi-pixels.
+        assert_eq!(edges(0, 0).len(), 3);
+        assert_eq!(
+            opale_nuanceur::nuanceurs::TRIANGLE
+                .map(|[x, y]| ((x + 1.0) * 128.0, (y + 1.0) * 128.0)),
+            [(64.0, 64.0), (192.0, 64.0), (128.0, 192.0)]
+        );
         // L'aire du triangle : base 128, hauteur 128.
         assert_eq!(image.iter().filter(|p| **p == FILL).count(), 8192);
         assert_eq!(

@@ -30,7 +30,16 @@ pub enum DecodeError {
     Count,
     /// Un pointeur attendu est absent, ou un pointeur inattendu est présent.
     Pointer,
+    /// L'hôte rend un autre identifiant d'objet que celui que l'invité a
+    /// choisi.
+    Handle,
 }
+
+/// Plus grand compte qu'une réponse peut annoncer (cartes, familles de
+/// files, extensions…) : aucune énumération dont Opale se sert n'en approche.
+/// Un hôte qui annonce davantage est refusé ([`DecodeError::Count`]), même
+/// quand aucun tableau ne l'accompagne.
+pub const MAX_REPLY_COUNT: u64 = 1024;
 
 /// Écrit des valeurs à la suite dans une tranche bornée.
 #[derive(Debug)]
