@@ -12,7 +12,7 @@
 )]
 
 use opale_rendu::{Carte, Counters, FausseCarte, render};
-use opale_scene::{Content, Layer, LayerId, Rect, Scene};
+use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene};
 
 /// Nombre de scènes, et de pas par scène.
 const SCENES: u64 = 300;
@@ -21,6 +21,7 @@ const STEPS: u32 = 60;
 #[test]
 fn the_card_matches_a_simple_composition_to_the_pixel() {
     let mut idle = 0;
+    let (mut blurs, mut blurred, mut translucent) = (0, 0, 0);
     for rank in 0..SCENES {
         let (bilan, carte) = opale_essai::play(
             opale_essai::seed(rank),
@@ -39,11 +40,19 @@ fn the_card_matches_a_simple_composition_to_the_pixel() {
             u64::from(bilan.steps - bilan.idle)
         );
         idle += bilan.idle;
+        blurs += bilan.blurs;
+        blurred += bilan.blurred;
+        translucent += bilan.translucent;
         let _ = carte.size();
     }
     assert!(
         idle > 300,
         "les pas sans changement sont bien joués ({idle})"
+    );
+    // La campagne joue bien ce qu'elle prétend juger.
+    assert!(
+        blurs > 2000 && blurred > 500_000 && translucent > 5000,
+        "{blurs} flous, {blurred} pixels floutés, {translucent} tirages translucides"
     );
 }
 
@@ -57,6 +66,7 @@ fn at_rest_nothing_is_rendered() {
         content: Content::Fill(0x8000_0040),
         opacity: 200,
         system: false,
+        material: Material::None,
     };
     scene.push(layer).unwrap();
     render(&mut carte, &scene.frame()).unwrap();

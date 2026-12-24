@@ -39,7 +39,12 @@ pub const DEFAULT_BUDGET: u64 = 256 << 20;
 /// Nombre maximal de passes d'une image.
 pub const MAX_PASSES: usize = opale_scene::MAX_DAMAGE;
 /// Nombre maximal de tirages d'une passe.
-pub const MAX_DRAWS: usize = opale_scene::MAX_LAYERS;
+pub const MAX_DRAWS: usize = 2 * opale_scene::MAX_LAYERS;
+
+/// Les poids du flou, en 255e : une gaussienne de neuf points dont la somme
+/// est exactement 255, pour qu'une couleur unie reste elle-même. Le flou est
+/// séparable : une passe le long des lignes, une le long des colonnes.
+pub const FLOU: [u8; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
 
 /// Un tirage : la liste est fermée, une carte n'a rien d'autre à savoir
 /// rendre à ce jalon. Les couleurs sont prémultipliées, le mélange est
@@ -70,6 +75,16 @@ pub enum Tirage {
         /// système. Rien ne se voit à travers, même si la surface est
         /// transparente. L'opacité vaut alors 255.
         opaque: bool,
+    },
+    /// `Flou` : ce que l'écran porte dans le rectangle est remplacé par son
+    /// flou gaussien de neuf points ([`FLOU`]), en deux passes : le long des
+    /// lignes, puis le long des colonnes du résultat. Chaque passe arrondit
+    /// au plus proche sur 8 bits (une somme de poids fois des octets, divisée
+    /// par 255, ne tombe jamais sur un demi : l'arrondi ne dépend pas de la
+    /// carte). Rien n'est lu hors du rectangle : ses bords sont prolongés.
+    Flou {
+        /// Le rectangle flouté, dans la passe.
+        dst: Rect,
     },
 }
 
@@ -235,6 +250,7 @@ const SYSTEM_VOID: u32 = 0xFF00_0000;
 fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
     let dst = draw.dst;
     match draw.source {
+        Source::Blur => (None, Some(Tirage::Flou { dst })),
         Source::Fill(color) => (
             None,
             Some(Tirage::Aplat {
@@ -439,6 +455,46 @@ impl FausseCarte {
     }
 }
 
+impl FausseCarte {
+    /// Une passe du flou sur un rectangle de l'écran : le long des lignes
+    /// si `along_rows`, sinon le long des colonnes. Les voisins hors du
+    /// rectangle sont ceux de son bord.
+    fn blur(
+        &mut self,
+        (left, top): (u32, u32),
+        (w, h): (u32, u32),
+        along_rows: bool,
+    ) -> Result<(), CarteError> {
+        let before = self.pixels.clone();
+        let width = self.width;
+        let length = if along_rows { w } else { h };
+        let last = length.checked_sub(1).ok_or(CarteError::Bounds)?;
+        self.fill((left, top), (w, h), Ink::Replace, |col, row| {
+            let along = if along_rows { col } else { row };
+            let mut sums = [0u32; 4];
+            for (shift, weight) in (0u32..).zip(FLOU) {
+                // Le voisin de rang `along + shift − 4`, ramené dans le
+                // rectangle.
+                let neighbour = along.saturating_add(shift).saturating_sub(4).min(last);
+                let (x, y) = if along_rows {
+                    (left.checked_add(neighbour)?, top.checked_add(row)?)
+                } else {
+                    (left.checked_add(col)?, top.checked_add(neighbour)?)
+                };
+                let texel = at(width, x, y).and_then(|i| before.get(i))?;
+                for (sum, byte) in sums.iter_mut().zip(texel.to_le_bytes()) {
+                    *sum = sum.saturating_add(u32::from(weight).saturating_mul(u32::from(byte)));
+                }
+            }
+            let bytes = sums.map(|sum| {
+                u8::try_from(sum.saturating_add(127).checked_div(255).unwrap_or(0))
+                    .unwrap_or(u8::MAX)
+            });
+            Some(u32::from_le_bytes(bytes))
+        })
+    }
+}
+
 impl Carte for FausseCarte {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -566,6 +622,11 @@ impl Carte for FausseCarte {
                 let done = self.fill(origin, (dst.w, dst.h), ink, texel);
                 self.textures.insert(surface.0, texture);
                 done
+            }
+            Tirage::Flou { dst } => {
+                let origin = self.inside(&dst)?;
+                self.blur(origin, (dst.w, dst.h), true)?;
+                self.blur(origin, (dst.w, dst.h), false)
             }
         }
     }

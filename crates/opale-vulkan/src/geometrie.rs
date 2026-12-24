@@ -35,6 +35,22 @@ pub fn texels(x: u32, y: u32, w: u32, h: u32, surface_w: u32, surface_h: u32) ->
     [small(x) / sw, small(y) / sh, small(w) / sw, small(h) / sh]
 }
 
+/// Les paramètres d'une passe du flou le long d'un axe de `size` texels,
+/// pour un rectangle qui y va de `from` sur `length` texels : le pas d'un
+/// texel, puis les centres du premier et du dernier texel du rectangle,
+/// entre lesquels les échantillons sont bornés.
+#[must_use]
+pub fn taps(from: u32, length: u32, size: u32) -> [f32; 4] {
+    let size = small(size);
+    let end = small(from.saturating_add(length));
+    [
+        1.0 / size,
+        (small(from) + 0.5) / size,
+        (end - 0.5) / size,
+        0.0,
+    ]
+}
+
 /// Une couleur `0xAARRGGBB` en flottants rouge, vert, bleu, alpha.
 #[must_use]
 pub fn colour(color: u32) -> [f32; 4] {

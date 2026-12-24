@@ -7,7 +7,7 @@
 //! ni d'une carte.
 
 use opale_rendu::{Carte, render};
-use opale_scene::{Content, Layer, LayerId, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, Source, SurfaceId};
 use std::collections::BTreeMap;
 
 /// Générateur déterministe (xorshift64*).
@@ -80,6 +80,9 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
     let (w, h) = (i64::from(screen.w), i64::from(screen.h));
     let mut out = vec![scene.background(); (w * h) as usize];
     for layer in scene.layers() {
+        if layer.material == Material::Blur && layer.opacity != 0 {
+            frost(&mut out, screen, layer.rect);
+        }
         for y in 0..h {
             for x in 0..w {
                 let (lx, ly) = (x - i64::from(layer.rect.x), y - i64::from(layer.rect.y));
@@ -111,6 +114,42 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
         }
     }
     out
+}
+
+/// Le verre dépoli, écrit à part : ce que l'image porte dans la partie
+/// visible du rectangle est flouté en deux passes de neuf points (le long
+/// des lignes, puis des colonnes), chacune arrondie au plus proche ; les
+/// voisins hors du rectangle visible sont ceux de son bord.
+fn frost(out: &mut [u32], screen: Rect, rect: Rect) {
+    const WEIGHTS: [u32; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
+    let (left, top) = (i64::from(rect.x).max(0), i64::from(rect.y).max(0));
+    let right = (i64::from(rect.x) + i64::from(rect.w)).min(i64::from(screen.w)) - 1;
+    let bottom = (i64::from(rect.y) + i64::from(rect.h)).min(i64::from(screen.h)) - 1;
+    if right < left || bottom < top {
+        return;
+    }
+    for rows in [true, false] {
+        let before = out.to_vec();
+        for y in top..=bottom {
+            for x in left..=right {
+                let mut pixel = 0u32;
+                for shift in [0, 8, 16, 24] {
+                    let mut sum = 0u32;
+                    for (k, weight) in (-4i64..).zip(WEIGHTS) {
+                        let (sx, sy) = if rows {
+                            ((x + k).clamp(left, right), y)
+                        } else {
+                            (x, (y + k).clamp(top, bottom))
+                        };
+                        sum += weight
+                            * (before[(sy * i64::from(screen.w) + sx) as usize] >> shift & 0xFF);
+                    }
+                    pixel |= ((sum + 127) / 255) << shift;
+                }
+                out[(y * i64::from(screen.w) + x) as usize] = pixel;
+            }
+        }
+    }
 }
 
 fn rect(rng: &mut Rng, screen: Rect) -> Rect {
@@ -177,7 +216,7 @@ impl Campagne {
         let scene_error = |e| format!("la scène refuse un pas : {e:?}");
         let ids: Vec<LayerId> = self.scene.layers().iter().map(|l| l.id).collect();
         let pick = |rng: &mut Rng| ids[rng.below(ids.len() as u64) as usize];
-        match self.rng.below(if ids.is_empty() { 1 } else { 9 }) {
+        match self.rng.below(if ids.is_empty() { 1 } else { 10 }) {
             0 | 1 => {
                 self.next += 1;
                 let content = if self.rng.below(2) == 0 {
@@ -201,12 +240,19 @@ impl Campagne {
                     self.rng.below(256) as u8
                 };
                 let rect = rect(&mut self.rng, self.scene.screen());
+                // Une couche d'application sur cinq est un verre dépoli.
+                let material = if !system && self.rng.below(5) == 0 {
+                    Material::Blur
+                } else {
+                    Material::None
+                };
                 let layer = Layer {
                     id: LayerId(self.next),
                     rect,
                     content,
                     opacity,
                     system,
+                    material,
                 };
                 self.scene.push(layer).map_err(scene_error)
             }
@@ -283,6 +329,19 @@ impl Campagne {
                 }
                 Ok(())
             }
+            8 => {
+                // Le matériau change ; refusé pour une couche du système.
+                let id = pick(&mut self.rng);
+                let material = if self.rng.below(2) == 0 {
+                    Material::Blur
+                } else {
+                    Material::None
+                };
+                match self.scene.set_material(id, material) {
+                    Ok(()) | Err(opale_scene::SceneError::SystemLayerMustBeOpaque) => Ok(()),
+                    Err(e) => Err(scene_error(e)),
+                }
+            }
             // Rien ne change : l'image doit être vide.
             _ => Ok(()),
         }
@@ -302,6 +361,13 @@ pub struct Bilan {
     pub full: u64,
     /// Plus grand écart d'un canal à la référence (0 : identique).
     pub worst: u32,
+    /// Flous joués.
+    pub blurs: u64,
+    /// Pixels floutés.
+    pub blurred: u64,
+    /// Tirages translucides joués (opacité entre 1 et 254, ou aplat
+    /// translucide).
+    pub translucent: u64,
 }
 
 /// Joue une scène de `steps` pas sur une carte et compare, après chaque pas,
@@ -333,6 +399,21 @@ pub fn play<C: Carte>(
         bilan.idle += u32::from(!damaged);
         bilan.full += u64::from(screen.w) * u64::from(screen.h);
         bilan.drawn += stats.pixels;
+        for draw in frame.passes.iter().flat_map(|p| &p.draws) {
+            match draw.source {
+                Source::Blur => {
+                    bilan.blurs += 1;
+                    bilan.blurred += u64::from(draw.dst.w) * u64::from(draw.dst.h);
+                }
+                Source::Surface { opacity, .. } if (1..255).contains(&opacity) => {
+                    bilan.translucent += 1;
+                }
+                Source::Fill(color) if (1..255).contains(&(color >> 24)) => {
+                    bilan.translucent += 1;
+                }
+                _ => {}
+            }
+        }
         let got = pixels(&mut carte).map_err(context)?;
         let expected = reference(&campagne.scene, &campagne.surfaces);
         if got.len() != expected.len() {

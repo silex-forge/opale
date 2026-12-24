@@ -4,7 +4,7 @@
 // Fichier d'essais : paniquer est sa façon d'échouer.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use opale_scene::{Content, Layer, LayerId, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 
 fn layer(id: u32, system: bool) -> Layer {
     Layer {
@@ -13,6 +13,7 @@ fn layer(id: u32, system: bool) -> Layer {
         content: Content::Surface(SurfaceId(id)),
         opacity: 255,
         system,
+        material: Material::None,
     }
 }
 

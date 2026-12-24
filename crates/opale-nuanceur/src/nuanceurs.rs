@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | 0 | `Vec4` | rectangle du quadrilatère : `x, y, largeur, hauteur`, en coordonnées normalisées |
 //! | 16 | `Vec4` | rectangle de texture : `u, v, largeur, hauteur` |
-//! | 32 | `Vec4` | couleur prémultipliée (`Aplat`), ou opacité dans la première composante (`Couche`) |
+//! | 32 | `Vec4` | couleur prémultipliée (`Aplat`), opacité dans la première composante (`Couche`), ou pas et bornes du flou : `pas, bas, haut` (`FlouLignes`, `FlouColonnes`) |
 //!
 //! Chaque module commité (`spv/*.spv`) est exactement ce que
 //! [`crate::spirv::emit`] écrit de la description : un essai le vérifie.
@@ -122,8 +122,105 @@ pub const FRAGMENT_COUCHE: Shader<'static> = Shader {
     outs: &[Out::Color(Id(12))],
 };
 
+/// Les poids du flou, en 255e : une gaussienne de neuf points de somme 255
+/// (ceux d'`opale_rendu::FLOU` ; un essai d'`opale-vulkan` les compare).
+pub const FLOU: [u8; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
+
+/// Nombre de nœuds d'un nuanceur de flou.
+const FLOU_NODES: usize = 96;
+
+/// Les nœuds d'une passe du flou, le long des lignes (`rows`) ou des
+/// colonnes : neuf échantillons de la texture, déroulés, pris au plus proche
+/// à `coordonnée + k × pas` bornée à `[bas, haut]` (les centres des texels
+/// de bord du rectangle : rien n'est lu en dehors), pondérés, sommés, puis
+/// **arrondis au plus proche sur 8 bits dans le nuanceur**. La somme des
+/// poids fois des octets, divisée par 255, n'est jamais à mi-chemin de deux
+/// entiers : l'arrondi ne dépend pas de la carte.
+/// Le nœud de rang `base + offset`.
+// Évaluée à la compilation seulement (constantes ci-dessous) : un rang hors
+// du tableau ou un débordement y arrête la construction, pas le programme.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+const fn at(base: usize, offset: usize) -> Id {
+    // Les rangs tiennent dans un octet : il y a moins de 128 nœuds.
+    Id((base + offset) as u8)
+}
+
+// Évaluée à la compilation seulement (constantes ci-dessous) : un rang hors
+// du tableau ou un débordement y arrête la construction, pas le programme.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss
+)]
+const fn flou(rows: bool) -> [Node; FLOU_NODES] {
+    let mut nodes = [Node::F(0.0); FLOU_NODES];
+    nodes[0] = Node::Input(0, Ty::Vec2); // coordonnées de texture
+    nodes[1] = Node::Extract(Id(0), 0); // u
+    nodes[2] = Node::Extract(Id(0), 1); // v
+    nodes[3] = Node::Push(PUSH_COLOR, Ty::Vec4);
+    nodes[4] = Node::Extract(Id(3), 0); // pas
+    nodes[5] = Node::Extract(Id(3), 1); // bas
+    nodes[6] = Node::Extract(Id(3), 2); // haut
+    // 7 : zéro ; 8 : la somme, d'abord nulle.
+    nodes[8] = Node::Vec4(Id(7), Id(7), Id(7), Id(7));
+    let along = if rows { Id(1) } else { Id(2) };
+    let mut tap = 0;
+    while tap < FLOU.len() {
+        // Neuf nœuds par échantillon.
+        let base = 9 + tap * 9;
+        nodes[base] = Node::F(tap as f32 - 4.0);
+        nodes[base + 1] = Node::Mul(at(base, 0), Id(4));
+        nodes[base + 2] = Node::Add(along, at(base, 1));
+        nodes[base + 3] = Node::Clamp(at(base, 2), Id(5), Id(6));
+        nodes[base + 4] = if rows {
+            Node::Vec2(at(base, 3), Id(2))
+        } else {
+            Node::Vec2(Id(1), at(base, 3))
+        };
+        nodes[base + 5] = Node::Sample(0, at(base, 4));
+        // Le poids en 255e fois un texel en [0, 1] : la somme est en octets.
+        nodes[base + 6] = Node::F(FLOU[tap] as f32);
+        nodes[base + 7] = Node::Scale(at(base, 5), at(base, 6));
+        nodes[base + 8] = Node::Add(Id((base - 1) as u8), at(base, 7));
+        tap += 1;
+    }
+    // 89 : la somme, en octets, non arrondie.
+    nodes[90] = Node::F(0.5);
+    nodes[91] = Node::Vec4(Id(90), Id(90), Id(90), Id(90));
+    nodes[92] = Node::Add(Id(89), Id(91));
+    nodes[93] = Node::Floor(Id(92));
+    nodes[94] = Node::F(1.0 / 255.0);
+    nodes[95] = Node::Scale(Id(93), Id(94));
+    nodes
+}
+
+const FLOU_LIGNES: [Node; FLOU_NODES] = flou(true);
+const FLOU_COLONNES: [Node; FLOU_NODES] = flou(false);
+
+/// `FlouLignes` : première passe du flou, le long des lignes.
+pub const FRAGMENT_FLOU_LIGNES: Shader<'static> = Shader {
+    stage: Stage::Fragment,
+    nodes: &FLOU_LIGNES,
+    outs: &[Out::Color(Id(95))],
+};
+
+/// `FlouColonnes` : seconde passe du flou, le long des colonnes.
+pub const FRAGMENT_FLOU_COLONNES: Shader<'static> = Shader {
+    stage: Stage::Fragment,
+    nodes: &FLOU_COLONNES,
+    outs: &[Out::Color(Id(95))],
+};
+
 /// Tous les nuanceurs du produit, avec le nom de leur module.
-pub const TOUS: [(&str, Shader<'static>); 4] = [
+pub const TOUS: [(&str, Shader<'static>); 6] = [
+    ("fragment-flou-lignes", FRAGMENT_FLOU_LIGNES),
+    ("fragment-flou-colonnes", FRAGMENT_FLOU_COLONNES),
     ("sommet-triangle", SOMMET_TRIANGLE),
     ("fragment-aplat", FRAGMENT_APLAT),
     ("sommet-quad", SOMMET_QUAD),
@@ -132,7 +229,9 @@ pub const TOUS: [(&str, Shader<'static>); 4] = [
 
 /// Les pipelines du produit : nom, étage des sommets, étage des fragments.
 /// Chacun est jugé par [`crate::link`].
-pub const PIPELINES: [(&str, Shader<'static>, Shader<'static>); 3] = [
+pub const PIPELINES: [(&str, Shader<'static>, Shader<'static>); 5] = [
+    ("flou-lignes", SOMMET_QUAD, FRAGMENT_FLOU_LIGNES),
+    ("flou-colonnes", SOMMET_QUAD, FRAGMENT_FLOU_COLONNES),
     ("triangle", SOMMET_TRIANGLE, FRAGMENT_APLAT),
     ("aplat", SOMMET_QUAD, FRAGMENT_APLAT),
     ("couche", SOMMET_QUAD, FRAGMENT_COUCHE),
@@ -144,6 +243,10 @@ pub const SOMMET_TRIANGLE_SPV: &[u8] = include_bytes!("../spv/sommet-triangle.sp
 pub const FRAGMENT_APLAT_SPV: &[u8] = include_bytes!("../spv/fragment-aplat.spv");
 /// Module SPIR-V commité de [`SOMMET_QUAD`].
 pub const SOMMET_QUAD_SPV: &[u8] = include_bytes!("../spv/sommet-quad.spv");
+/// Module SPIR-V commité de [`FRAGMENT_FLOU_LIGNES`].
+pub const FRAGMENT_FLOU_LIGNES_SPV: &[u8] = include_bytes!("../spv/fragment-flou-lignes.spv");
+/// Module SPIR-V commité de [`FRAGMENT_FLOU_COLONNES`].
+pub const FRAGMENT_FLOU_COLONNES_SPV: &[u8] = include_bytes!("../spv/fragment-flou-colonnes.spv");
 /// Module SPIR-V commité de [`FRAGMENT_COUCHE`].
 pub const FRAGMENT_COUCHE_SPV: &[u8] = include_bytes!("../spv/fragment-couche.spv");
 
@@ -162,18 +265,20 @@ mod tests {
     use std::vec::Vec;
 
     /// Ce qu'un nuanceur reçoit.
-    struct World {
+    struct World<'a> {
         vertex: u32,
         push: [f32; 12],
         input: [f32; 4],
         texel: [f32; 4],
+        /// La texture, si elle dépend des coordonnées.
+        texture: Option<&'a dyn Fn(f32, f32) -> [f32; 4]>,
     }
 
     type Value = [f32; 4];
 
     /// Évalue les nœuds ; les entiers et les booléens sont portés par des
     /// flottants exacts (petites valeurs seulement).
-    fn run(shader: &Shader<'_>, world: &World) -> Vec<Value> {
+    fn run(shader: &Shader<'_>, world: &World<'_>) -> Vec<Value> {
         let checked = shader.check().unwrap();
         let mut v: Vec<Value> = Vec::new();
         for (rank, node) in shader.nodes.iter().enumerate() {
@@ -212,7 +317,11 @@ mod tests {
                 Node::ToF(a) => [x(a), 0.0, 0.0, 0.0],
                 Node::Less(a, b) => [f32::from(u8::from(x(a) < x(b))), 0.0, 0.0, 0.0],
                 Node::Select(c, a, b) => [if x(c) != 0.0 { x(a) } else { x(b) }, 0.0, 0.0, 0.0],
-                Node::Sample(_, _) => world.texel,
+                Node::Sample(_, uv) => match world.texture {
+                    Some(texture) => texture(v[uv.0 as usize][0], v[uv.0 as usize][1]),
+                    None => world.texel,
+                },
+                Node::Clamp(a, lo, hi) => [x(a).max(x(lo)).min(x(hi)), 0.0, 0.0, 0.0],
                 Node::Floor(a) => v[a.0 as usize].map(f32::floor),
                 ref other => panic!("nœud non interprété : {other:?}"),
             };
@@ -221,14 +330,14 @@ mod tests {
         v
     }
 
-    fn out(shader: &Shader<'_>, world: &World, which: usize) -> Value {
+    fn out(shader: &Shader<'_>, world: &World<'_>, which: usize) -> Value {
         let values = run(shader, world);
         match shader.outs[which] {
             Out::Position(id) | Out::Color(id) | Out::Varying(_, id) => values[id.0 as usize],
         }
     }
 
-    fn world(vertex: u32) -> World {
+    fn world(vertex: u32) -> World<'static> {
         World {
             vertex,
             // Rectangle (−0,5 ; 0,25 ; 1 ; 0,5), texture (0 ; 0 ; 1 ; 1),
@@ -238,6 +347,7 @@ mod tests {
             ],
             input: [0.0; 4],
             texel: [0.8, 0.4, 0.2, 1.0],
+            texture: None,
         }
     }
 
@@ -296,6 +406,118 @@ mod tests {
         for (got, wanted) in out.iter().zip([2.0, 128.0, 50.0, 128.0]) {
             assert!((got - wanted).abs() < 1e-3, "{out:?}");
         }
+    }
+
+    /// Une image d'essai de 16 × 8 octets au hasard, lue au plus proche.
+    fn image() -> Vec<[u8; 4]> {
+        let mut state = 0x0F10_u64;
+        (0..16 * 8)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state as u32).to_le_bytes()
+            })
+            .collect()
+    }
+
+    /// Ce que le flou doit donner au texel (`x`, `y`), le long des lignes ou
+    /// des colonnes, borné à `[lo, hi]` : en entiers, arrondi au plus proche.
+    fn blurred(image: &[[u8; 4]], x: i32, y: i32, rows: bool, lo: i32, hi: i32) -> [f32; 4] {
+        let mut out = [0.0; 4];
+        for (channel, value) in out.iter_mut().enumerate() {
+            let mut sum = 0u32;
+            for (shift, weight) in (-4..).zip(FLOU) {
+                let (sx, sy) = if rows {
+                    ((x + shift).clamp(lo, hi), y)
+                } else {
+                    (x, (y + shift).clamp(lo, hi))
+                };
+                sum += u32::from(weight) * u32::from(image[(sy * 16 + sx) as usize][channel]);
+            }
+            *value = ((sum + 127) / 255) as f32;
+        }
+        out
+    }
+
+    #[test]
+    fn the_weights_of_the_blur_sum_to_255() {
+        assert_eq!(FLOU.iter().map(|w| u32::from(*w)).sum::<u32>(), 255);
+        assert!((0..4).all(|i| FLOU[i] == FLOU[8 - i]), "noyau symétrique");
+    }
+
+    #[test]
+    fn each_pass_of_the_blur_computes_the_rounded_weighted_sum_inside_its_bounds() {
+        let image = image();
+        let texture = |u: f32, v: f32| {
+            // Au plus proche, comme l'échantillonneur de la carte.
+            let (x, y) = ((u * 16.0).floor() as usize, (v * 8.0).floor() as usize);
+            assert!(x < 16 && y < 8, "échantillon hors de l'image : ({u}, {v})");
+            image[y * 16 + x].map(|b| f32::from(b) / 255.0)
+        };
+        for (shader, rows) in [
+            (FRAGMENT_FLOU_LIGNES, true),
+            (FRAGMENT_FLOU_COLONNES, false),
+        ] {
+            // Le rectangle flouté : colonnes 3 à 12, lignes 1 à 6.
+            let (size, lo, hi) = if rows { (16.0, 3, 12) } else { (8.0, 1, 6) };
+            for y in 1..=6 {
+                for x in 3..=12 {
+                    let mut w = world(0);
+                    w.texture = Some(&texture);
+                    w.input = [(x as f32 + 0.5) / 16.0, (y as f32 + 0.5) / 8.0, 0.0, 0.0];
+                    w.push[8] = 1.0 / size;
+                    w.push[9] = (lo as f32 + 0.5) / size;
+                    w.push[10] = (hi as f32 + 0.5) / size;
+                    let got = out(&shader, &w, 0).map(|c| c * 255.0);
+                    let wanted = blurred(&image, x, y, rows, lo, hi);
+                    for (g, e) in got.iter().zip(wanted) {
+                        assert!(
+                            (g - e).abs() < 1e-3,
+                            "({x}, {y}) lignes {rows} : {got:?} pour {wanted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sum_of_the_blur_stays_far_from_a_half() {
+        // La somme des poids fois des octets, divisée par 255, n'est jamais
+        // à moins de 1/510 d'un demi : l'erreur des flottants (ici mesurée)
+        // en est très loin, l'arrondi du nuanceur est donc celui des entiers.
+        let image = image();
+        let texture = |u: f32, v: f32| {
+            image[(v * 8.0).floor() as usize * 16 + (u * 16.0).floor() as usize]
+                .map(|b| f32::from(b) / 255.0)
+        };
+        let mut worst = 0.0f32;
+        for y in 0..8 {
+            for x in 0..16 {
+                let mut w = world(0);
+                w.texture = Some(&texture);
+                w.input = [(x as f32 + 0.5) / 16.0, (y as f32 + 0.5) / 8.0, 0.0, 0.0];
+                w.push[8] = 1.0 / 16.0;
+                w.push[9] = 0.5 / 16.0;
+                w.push[10] = 15.5 / 16.0;
+                // Le nœud 89 : la somme avant l'arrondi.
+                let sum = run(&FRAGMENT_FLOU_LIGNES, &w)[89];
+                for (channel, value) in sum.iter().enumerate() {
+                    let exact: u32 = (-4..)
+                        .zip(FLOU)
+                        .map(|(shift, weight): (i32, u8)| {
+                            u32::from(weight)
+                                * u32::from(
+                                    image[y * 16 + (x + shift).clamp(0, 15) as usize][channel],
+                                )
+                        })
+                        .sum();
+                    worst = worst.max((value - exact as f32 / 255.0).abs());
+                }
+            }
+        }
+        assert!(worst < 1.0 / 5100.0, "erreur des flottants : {worst}");
     }
 
     #[test]

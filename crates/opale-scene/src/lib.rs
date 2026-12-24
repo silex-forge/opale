@@ -143,6 +143,19 @@ pub enum Content {
     Surface(SurfaceId),
 }
 
+/// Ce qu'une couche fait de ce qui est derrière elle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Material {
+    /// Rien : elle est posée par-dessus.
+    #[default]
+    None,
+    /// Verre dépoli : ce que l'écran porte sous la couche, dans son
+    /// rectangle, est flouté avant qu'elle soit posée. Le flou ne lit que
+    /// dans ce rectangle (ses bords sont prolongés) et ne suit pas l'opacité
+    /// de la couche ; une couche d'opacité nulle ne floute rien.
+    Blur,
+}
+
 /// Une couche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layer {
@@ -158,6 +171,8 @@ pub struct Layer {
     /// des applications (exigence OJ-7). Une application ne recouvre jamais
     /// une fenêtre du système, et ne se voit jamais à travers elle.
     pub system: bool,
+    /// Son matériau ; une couche du système n'en a pas.
+    pub material: Material,
 }
 
 /// Refus de la scène.
@@ -210,6 +225,10 @@ pub enum Source {
         /// Opacité de la couche.
         opacity: u8,
     },
+    /// Le flou de ce que l'écran porte déjà dans le rectangle de
+    /// destination, qui est le rectangle visible entier d'une couche de
+    /// matériau [`Material::Blur`].
+    Blur,
 }
 
 /// Un tirage : un rectangle de l'écran, déjà rogné à sa passe.
@@ -315,7 +334,9 @@ impl Scene {
             return Err(SceneError::NotPremultiplied);
         }
         let translucent_fill = matches!(layer.content, Content::Fill(c) if c < 0xFF00_0000);
-        if layer.system && (layer.opacity != u8::MAX || translucent_fill) {
+        if layer.system
+            && (layer.opacity != u8::MAX || translucent_fill || layer.material != Material::None)
+        {
             return Err(SceneError::SystemLayerMustBeOpaque);
         }
         Ok(())
@@ -402,6 +423,12 @@ impl Scene {
         self.update(id, |layer| layer.opacity = opacity).map(|_| ())
     }
 
+    /// Change le matériau d'une couche ; refusé pour une couche du système.
+    pub fn set_material(&mut self, id: LayerId, material: Material) -> Result<(), SceneError> {
+        self.update(id, |layer| layer.material = material)
+            .map(|_| ())
+    }
+
     /// Change ce qui remplit une couche.
     pub fn set_content(&mut self, id: LayerId, content: Content) -> Result<(), SceneError> {
         self.update(id, |layer| layer.content = content).map(|_| ())
@@ -444,7 +471,7 @@ impl Scene {
     #[must_use]
     pub fn frame(&self) -> Frame {
         let passes = self
-            .damage
+            .zones()
             .iter()
             .map(|clip| Pass {
                 clip: *clip,
@@ -460,12 +487,67 @@ impl Scene {
         self.damage.clear();
     }
 
+    /// Les zones à recomposer : les zones abîmées, élargies pour qu'un verre
+    /// dépoli touché soit tout entier dans une seule passe. Le flou d'un
+    /// pixel dépend de ses voisins dans le verre : il se refait en entier ou
+    /// pas du tout, et jamais deux fois dans une image (la seconde passe
+    /// lirait des pixels déjà floutés).
+    fn zones(&self) -> Vec<Rect> {
+        let mut zones = self.damage.clone();
+        let glasses: Vec<Rect> = self
+            .layers
+            .iter()
+            .filter(|l| l.material == Material::Blur && l.opacity != 0)
+            .map(|l| l.rect.intersect(&self.screen))
+            .filter(|r| !r.is_empty())
+            .collect();
+        // Chaque tour fond des zones ou en agrandit une, dans l'écran : la
+        // boucle finit.
+        loop {
+            let mut changed = false;
+            for glass in &glasses {
+                let touching: Vec<usize> = zones
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, zone)| !zone.intersect(glass).is_empty())
+                    .map(|(i, _)| i)
+                    .collect();
+                let Some(first) = touching.first().copied() else {
+                    continue;
+                };
+                let merged = touching
+                    .iter()
+                    .filter_map(|i| zones.get(*i))
+                    .fold(*glass, |all, zone| all.union(zone));
+                if touching.len() == 1 && zones.get(first) == Some(&merged) {
+                    continue;
+                }
+                for i in touching.iter().rev() {
+                    zones.remove(*i);
+                }
+                zones.insert(first, merged);
+                changed = true;
+            }
+            if !changed {
+                return zones;
+            }
+        }
+    }
+
     fn draws(&self, clip: &Rect) -> Vec<Draw> {
         let mut draws = Vec::new();
         for layer in &self.layers {
             let dst = layer.rect.intersect(clip);
             if dst.is_empty() || layer.opacity == 0 {
                 continue;
+            }
+            if layer.material == Material::Blur {
+                // La passe contient tout le verre ([`Scene::zones`]).
+                draws.push(Draw {
+                    dst: layer.rect.intersect(&self.screen),
+                    source: Source::Blur,
+                    system: false,
+                });
             }
             // Le rectangle rogné est dans la couche : les écarts sont positifs.
             let offset = |from: i32, to: i32| {
@@ -509,6 +591,7 @@ mod tests {
             content: Content::Fill(color),
             opacity: 255,
             system: false,
+            material: Material::None,
         }
     }
 
@@ -577,6 +660,7 @@ mod tests {
                 content: Content::Surface(SurfaceId(7)),
                 opacity: 128,
                 system: false,
+                material: Material::None,
             })
             .unwrap();
         let frame = take(&mut scene);

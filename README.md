@@ -13,12 +13,14 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.5.0** — cinq jalons. Le dernier relie tout : la scène et le
-planificateur composent sur la carte de la machine à travers Venus
-(`opale-vulkan`), et l'écran relu est **identique au pixel** à la
-composition de référence sur les 300 scènes au hasard qui jugent déjà la
-carte logicielle (voir « Le banc »). Avant lui : l'encodage Venus engendré
-depuis les registres XML ; l'assembleur SPIR-V maison et quatre nuanceurs ;
+**État : 0.6.0** — six jalons. Le dernier apporte le premier effet : le
+**verre dépoli**, un flou gaussien séparable en deux passes de ce qu'une
+couche a derrière elle, avec sa référence logicielle en entiers ; sur la
+carte de la machine, transparences et flous compris, l'écran relu reste
+**identique au pixel** à la référence (tolérance 0, voir « Le banc »).
+Avant lui : la scène et le planificateur composant sur la carte à travers
+Venus (`opale-vulkan`) ; l'encodage Venus engendré
+depuis les registres XML ; l'assembleur SPIR-V maison et six nuanceurs ;
 la scène, le planificateur derrière le trait `Carte` et la carte logicielle
 de référence ; le premier triangle ; les suites d'une relecture indépendante
 (section « Relecture de la 0.4.0 »). Rien ne tourne encore sur Silex : le
@@ -165,6 +167,8 @@ Vulkan, pas le SPIR-V.
 | `fragment-aplat` | fragments | `Aplat` : la couleur du bloc de constantes poussées |
 | `sommet-quad` | sommets | un quadrilatère en bande : rectangle et rectangle de texture pris du bloc |
 | `fragment-couche` | fragments | `Couche` : la texture (prémultipliée) fois l'opacité |
+| `fragment-flou-lignes` | fragments | première passe du flou : neuf échantillons le long de la ligne, bornés au rectangle, somme pondérée arrondie sur 8 bits |
+| `fragment-flou-colonnes` | fragments | seconde passe du flou : la même chose le long de la colonne |
 
 Les modules commités (`crates/opale-nuanceur/spv/*.spv`) sont exactement ce
 que l'émetteur écrit : un essai le vérifie, et
@@ -184,7 +188,7 @@ Preuves :
   chacun échouer l'essai ; contrôle fait une fois, hors de la porte ;
 - **accord des étages** : `link` juge qu'un fragment ne lit que des
   emplacements que le sommet écrit, du même type, et que les deux étages
-  lisent le même bloc de constantes ; les trois pipelines du produit
+  lisent le même bloc de constantes ; les cinq pipelines du produit
   (`PIPELINES`) sont jugés ;
 - **sens** : un petit interprète de la représentation, dans les essais,
   vérifie ce que chaque nuanceur calcule (les trois coins du triangle, les
@@ -268,8 +272,52 @@ déplacée non abîmée, arrondi du mélange faussé, décalage de la source d'u
 couche rognée oublié, passage devant qui n'abîme rien) faisaient chacun
 échouer l'essai ; ce contrôle n'est pas dans la porte.
 
-Ce jalon ne porte que la composition sans effet : ni transition, ni
-matériau, ni rognage à pans, ni mise à l'échelle, ni plusieurs écrans.
+### Transparence et verre dépoli
+
+**Transparence par couche.** Chaque couche a une opacité de 0 à 255 qui
+multiplie ses pixels prémultipliés avant le mélange « source par-dessus ».
+La référence et le nuanceur `fragment-couche` arrondissent ce produit de la
+même façon (au plus proche, une fois) ; c'est jugé à tolérance 0 depuis la
+0.5.0, et la campagne compte désormais les tirages translucides qu'elle
+joue.
+
+**Verre dépoli** (`Material::Blur`). Une couche d'application peut porter
+ce matériau : avant son contenu, ce que l'écran porte **dans son rectangle
+visible** est remplacé par son flou. C'est le tirage `Flou` du trait
+`Carte`, défini au pixel :
+
+- noyau gaussien de neuf points, poids `1 8 28 56 69 56 28 8 1` sur 255
+  (`opale_rendu::FLOU`) ; leur somme est 255, donc une couleur unie reste
+  exactement elle-même ;
+- deux passes : le long des lignes, puis le long des colonnes du résultat ;
+- chaque passe arrondit au plus proche sur 8 bits : `(somme + 127) / 255` ;
+- rien n'est lu hors du rectangle : ses bords sont prolongés. Un verre ne
+  laisse donc rien voir de ce qui l'entoure, et son image ne dépend que de
+  ce qu'il recouvre.
+
+Une couche d'opacité 0 ne floute rien ; une couche du système refuse le
+matériau. Le rayon est fixe (quatre pixels de part et d'autre) : pas de
+flou réglable, pas de flou à échelle réduite.
+
+**Zones abîmées et verre.** Un flou lit autour de chaque pixel : une zone
+abîmée qui touche un verre est élargie à tout le rectangle visible du
+verre, et les zones qui partagent un verre sont fondues, jusqu'à point
+fixe (`Scene::frame`). Chaque verre touché est ainsi entièrement dans une
+seule passe, qui repart du fond : un flou ne relit jamais des pixels déjà
+floutés. Sans cet élargissement, la campagne au hasard échoue (contrôle
+fait à la main, par mutation).
+
+**Tolérance : 0, et pourquoi.** La somme d'une passe est un entier (poids
+entiers fois octets) ; divisée par 255, elle est à au moins 1/510 de tout
+demi-entier. Le nuanceur calcule cette somme en flottants avec une erreur
+mesurée sous 1/5100 (essai de l'interprète), puis arrondit lui-même
+(`floor(x + 0,5)`) : l'arrondi ne dépend ni de la carte ni de sa
+conversion en 8 bits. Les deux passes du flou écrivent sans mélange, et
+l'image intermédiaire est en 8 bits comme l'écran : la seconde passe lit
+exactement ce que la référence lit.
+
+Ce que la scène ne porte pas : ni transition, ni rognage à pans, ni mise à
+l'échelle, ni plusieurs écrans.
 
 ## Le transport : `opale-venus`
 
@@ -358,13 +406,24 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
 - **Hôte hostile** : chaque réponse passe par les décodeurs engendrés ;
   comptes, tailles et attentes sont bornés.
 
+- **Flou** : une seconde image de la taille de l'écran, le **relais**
+  (comptée au budget, jugée contre ce que l'écran en a laissé). Sur un
+  tirage `Flou`, la passe de l'écran est fermée ; `fragment-flou-lignes`
+  écrit le rectangle dans le relais en lisant l'écran ;
+  `fragment-flou-colonnes` l'écrit dans l'écran en lisant le relais, dans
+  la passe rouverte, qui continue. Une barrière rend lisible ce que chaque
+  passe vient d'écrire. Neuf échantillons au plus proche, bornés aux
+  centres des texels de bord du rectangle. Six pipelines en tout.
+
 Essais sans carte (joués par l'intégration continue) : un hôte d'essai
 **docile** répond ce qu'un hôte Venus répondrait (réponses de référence
 d'`opale-vk`) et juge l'ordre des commandes comme Vulkan le demande ; la
 carte y est éprouvée image entière, puis avec un échec du transport à
 **chaque** rang d'appel d'une image et d'un téléversement. Un hôte qui répond
 du bruit, et un transport qui casse à chaque rang de l'ouverture, ne donnent
-jamais de panique. Ces essais jugent ce que la carte **demande** ; ce
+jamais de panique. L'hôte docile refuse aussi un tirage qui lirait l'image
+qu'il écrit, ou une image écrite par une passe sans barrière depuis. Ces
+essais jugent ce que la carte **demande** ; ce
 qu'elle **dessine** est jugé par le banc, sur une vraie carte.
 
 ## Le banc : la carte de la machine, à travers Venus
@@ -404,10 +463,14 @@ commande hors de l'anneau. Trois essais :
 26.3.2, carte Intel intégrée « Intel(R) Graphics (ARL) », pilote `i915`,
 virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
 
-- **composition sans effet identique au pixel, tolérance 0** : 300 scènes de
-  60 pas (dont 9 144 pas sans rien à rendre, qui ne coûtent aucune
-  commande), 41 747 700 pixels relus, plus grand écart d'un canal : 0.
-  Environ 555 000 commandes Venus. Les scènes portent des couches translucides, des
+- **composition identique au pixel, tolérance 0, transparences et flous
+  compris** (0.6.0) : 300 scènes de 60 pas (dont 9 419 pas sans rien à
+  rendre, qui ne coûtent aucune commande), 41 747 700 pixels relus, plus
+  grand écart d'un canal : 0. Parmi les tirages : 11 455 translucides et
+  5 204 flous en deux passes (3 189 668 pixels floutés). Environ 632 000
+  commandes Venus, 90 s, charge moyenne de la machine 10,8. Contrôle fait
+  à la main : en laissant le flou lire un texel au-delà de son rectangle,
+  la première scène échoue à son 18e pas. Les scènes portent des couches translucides, des
   surfaces non prémultipliées, absentes ou trop petites, des mises à jour
   par zone, des couches du système, des écrans jusqu'à 160 pixels ;
 - **l'arrondi du nuanceur est ce qui rend l'identité possible** : sans lui
@@ -448,8 +511,11 @@ c'est écrit dans les demandes à Quartz et à Basalte.
   matériel : une autre carte peut différer d'un niveau, et il faudra alors
   dire la tolérance. Le banc prend la tolérance en paramètre ;
 - la présentation (balayage), la cadence, la durée d'une image ;
-- aucun effet : ni transition, ni matériau, ni mise à l'échelle (donc pas
-  d'échantillonneur bilinéaire) ;
+- un seul effet, le verre dépoli à rayon fixe : ni transition, ni flou
+  réglable, ni mise à l'échelle (donc pas d'échantillonneur bilinéaire) ;
+- les couches de validation de Vulkan ne sont pas installées sur la machine
+  de travail : l'ordre des passes et des barrières du flou est jugé par
+  l'hôte d'essai docile et par l'image rendue, pas par elles ;
 - un serveur malveillant : le `head` menteur est écrit par le banc ;
 - **le bout en bout n'est pas dans l'intégration continue** : `--carte`
   demande `virgl_test_server` et une carte avec son pilote Vulkan. La CI

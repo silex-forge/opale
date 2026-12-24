@@ -187,12 +187,16 @@ fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
         "  {} pixels relus et comparés à la composition de référence ; plus grand écart d'un canal : {}",
         total.compared, total.worst
     );
+    println!(
+        "  dont {} tirages translucides et {} flous en deux passes ({} pixels floutés), jugés à la même tolérance : 0",
+        total.translucent, total.blurs, total.blurred
+    );
     if !total.hardware {
         println!("NON PROUVÉ : l'hôte a rendu sans carte matérielle.");
         return Ok(false);
     }
     println!(
-        "RÉUSSI : la composition sans effet par la carte est identique au pixel à la référence."
+        "RÉUSSI : la composition par la carte, transparences et flous compris, est identique au pixel à la référence."
     );
     Ok(true)
 }

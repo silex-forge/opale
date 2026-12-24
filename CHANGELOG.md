@@ -1,5 +1,45 @@
 # Journal des versions d'Opale
 
+## 0.6.0 — 2026-12-24 · « Le verre dépoli »
+
+Sixième jalon, le premier effet : transparence par couche, puis flou
+gaussien séparable en deux passes, avec une référence logicielle. Sur la
+carte de la machine, la tolérance reste 0.
+
+- **Scène** : `Material::Blur` sur une couche d'application
+  (`Scene::set_material`, refusé pour une couche du système) ; le tirage
+  `Source::Blur` précède le contenu de la couche. Une zone abîmée qui
+  touche un verre visible est élargie à tout son rectangle, et les zones
+  qui partagent un verre sont fondues : un verre est toujours entier dans
+  une seule passe.
+- **Trait `Carte`** : tirage `Flou { dst }`, défini au pixel — neuf points
+  (`FLOU` : 1 8 28 56 69 56 28 8 1 sur 255), lignes puis colonnes, chaque
+  passe arrondie au plus proche, bords du rectangle prolongés.
+  `MAX_DRAWS` passe à deux tirages par couche.
+- **Carte logicielle** : le flou en entiers, jugé contre un témoin écrit à
+  part (60 écrans au hasard), sur un pixel isolé, une couleur unie, et un
+  rectangle entouré de rouge qui doit rester noir.
+- **Nuanceurs** : `fragment-flou-lignes` et `fragment-flou-colonnes` (96
+  nœuds, engendrés par une fonction constante), relus par `naga` comme les
+  autres ; l'interprète d'essai les compare à la somme entière et mesure
+  l'erreur des flottants avant l'arrondi.
+- **`opale-vulkan`** : image relais (au budget), ses descripteurs et ceux
+  de l'écran, deux pipelines sans mélange, barrières entre les passes.
+  L'hôte docile apprend à refuser un tirage qui lit l'image qu'il écrit ou
+  une image écrite sans barrière ; un échec à chaque rang d'une image à
+  flou ne laisse rien d'ouvert.
+- **Campagne** (`opale-essai`) : une couche d'application sur cinq est un
+  verre, le matériau change au hasard, la référence floute par un témoin
+  écrit à part ; le bilan compte flous, pixels floutés et tirages
+  translucides, et l'essai exige qu'il y en ait.
+- **Banc** : `composition` joue ces mêmes scènes sur la carte ; écart 0,
+  flous et transparences compris. Contrôle : en laissant le flou lire un
+  texel hors de son rectangle, la première scène échoue.
+- Essais écrits avant le code ; vus rouges : les quatre essais du flou
+  face à l'hôte docile. Les autres ont été validés par mutation (scène,
+  nuanceurs, carte Vulkan : 4 mutants survivants, 2 essais ajoutés, un
+  mutant équivalent).
+
 ## 0.5.0 — 2026-12-24 · « La scène sur la carte »
 
 Cinquième jalon : la scène et le planificateur composent sur la carte de la

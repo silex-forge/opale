@@ -12,7 +12,7 @@ use opale_nuanceur::{Id, LinkFault, Node, Out, Shader, Stage, Ty, link};
 
 #[test]
 fn every_pipeline_of_the_product_links() {
-    assert_eq!(PIPELINES.len(), 3);
+    assert_eq!(PIPELINES.len(), 5);
     for (name, vertex, fragment) in PIPELINES {
         assert_eq!(link(&vertex, &fragment), Ok(()), "{name}");
     }

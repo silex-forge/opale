@@ -14,7 +14,7 @@
 )]
 
 use opale_rendu::{Carte, CarteError, RenduError, Tirage, render};
-use opale_scene::{Content, Layer, LayerId, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 use opale_venus::ring::Shared;
 use opale_vk::*;
 use opale_vulkan::{CarteVulkan, Cause, Transport, TransportError};
@@ -31,6 +31,11 @@ fn reference(name: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
         .collect()
+}
+
+/// La valeur la plus récente attachée à cette clé.
+fn pair(pairs: &[(u64, u64)], key: u64) -> Option<u64> {
+    pairs.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| *v)
 }
 
 fn words(values: &[u32]) -> Vec<u8> {
@@ -81,6 +86,23 @@ struct Docile {
     executable: bool,
     in_pass: bool,
     signaled: bool,
+    /// La vue d'image de chaque tampon d'image, et celle de chaque jeu de
+    /// descripteurs.
+    attachments: Vec<(u64, u64)>,
+    sampled: Vec<(u64, u64)>,
+    views: Vec<u64>,
+    /// Le tampon d'image de la passe ouverte, et le jeu de texture lié
+    /// depuis le dernier changement de pipeline.
+    target: u64,
+    bound: Option<u64>,
+    /// Les tampons d'image des passes ouvertes, dans l'ordre, et leurs
+    /// zones de rendu (x, y, largeur, hauteur).
+    targets: Vec<u64>,
+    areas: Vec<[u32; 4]>,
+    /// L'image de chaque vue, et les images écrites par une passe que nulle
+    /// barrière n'a encore rendues lisibles.
+    images: Vec<(u64, u64)>,
+    unsettled: Vec<u64>,
 }
 
 impl Docile {
@@ -96,6 +118,15 @@ impl Docile {
             executable: false,
             in_pass: false,
             signaled: false,
+            attachments: Vec::new(),
+            sampled: Vec::new(),
+            views: Vec::new(),
+            target: 0,
+            bound: None,
+            targets: Vec::new(),
+            areas: Vec::new(),
+            images: Vec::new(),
+            unsettled: Vec::new(),
         }
     }
 
@@ -133,6 +164,7 @@ impl Docile {
         let kind = word(command, 0).cast_signed();
         let tail = |n: usize| command[command.len() - n..].to_vec();
         let result = |ret: i32| words(&[kind.cast_unsigned(), ret.cast_unsigned()]);
+        let wide = |at: usize| u64::from_le_bytes(command[at..at + 8].try_into().unwrap());
         let created = || {
             let mut reply = words(&[kind.cast_unsigned(), 0, 1, 0]);
             reply.extend(tail(8));
@@ -207,9 +239,7 @@ impl Docile {
             | VK_COMMAND_TYPE_vkCreateDevice_EXT
             | VK_COMMAND_TYPE_vkCreateImage_EXT
             | VK_COMMAND_TYPE_vkAllocateMemory_EXT
-            | VK_COMMAND_TYPE_vkCreateImageView_EXT
             | VK_COMMAND_TYPE_vkCreateRenderPass_EXT
-            | VK_COMMAND_TYPE_vkCreateFramebuffer_EXT
             | VK_COMMAND_TYPE_vkCreateSampler_EXT
             | VK_COMMAND_TYPE_vkCreateDescriptorSetLayout_EXT
             | VK_COMMAND_TYPE_vkCreateDescriptorPool_EXT
@@ -247,23 +277,91 @@ impl Docile {
                     "vkCmdBeginRenderPass mal placé"
                 );
                 self.in_pass = true;
+                self.target = wide(44);
+                assert!(
+                    self.attachments.iter().any(|(fb, _)| *fb == self.target),
+                    "passe sur un tampon d'image inconnu"
+                );
+                self.targets.push(self.target);
+                self.areas.push([13, 14, 15, 16].map(|i| word(command, i)));
                 Vec::new()
+            }
+            VK_COMMAND_TYPE_vkCmdBindPipeline_EXT => {
+                assert!(self.in_pass, "pipeline lié hors d'une passe");
+                self.bound = None;
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkCmdBindDescriptorSets_EXT => {
+                assert!(self.in_pass, "descripteurs liés hors d'une passe");
+                // Le premier jeu : celui de la texture.
+                self.bound = Some(wide(44));
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkCmdDraw_EXT => {
+                assert!(self.in_pass, "tirage hors d'une passe");
+                // Vulkan interdit de lire l'image qu'on est en train d'écrire.
+                if let Some(set) = self.bound {
+                    let read = pair(&self.sampled, set).expect("jeu de descripteurs jamais écrit");
+                    let written = pair(&self.attachments, self.target).unwrap();
+                    assert_ne!(read, written, "tirage qui lit l'image qu'il écrit");
+                    // Ni une image qu'une passe a écrite sans qu'une barrière
+                    // l'ait rendue lisible.
+                    if let Some(image) = pair(&self.images, read) {
+                        assert!(
+                            !self.unsettled.contains(&image),
+                            "tirage qui lit une image écrite sans barrière"
+                        );
+                    }
+                }
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkUpdateDescriptorSets_EXT => {
+                // Une image échantillonnée (type 2) : sa vue doit exister.
+                if word(command, 15) == 2 {
+                    let (set, view) = (wide(40), wide(80));
+                    assert!(self.views.contains(&view), "descripteur d'une vue inconnue");
+                    self.sampled.push((set, view));
+                }
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkCreateImageView_EXT => {
+                self.views.push(wide(command.len() - 8));
+                self.images.push((wide(command.len() - 8), wide(40)));
+                created()
+            }
+            VK_COMMAND_TYPE_vkCreateFramebuffer_EXT => {
+                let view = wide(60);
+                assert!(
+                    self.views.contains(&view),
+                    "tampon d'image sur une vue inconnue"
+                );
+                self.attachments.push((wide(command.len() - 8), view));
+                created()
             }
             VK_COMMAND_TYPE_vkCmdEndRenderPass_EXT => {
                 assert!(self.in_pass, "vkCmdEndRenderPass sans passe");
                 self.in_pass = false;
+                // Ce que la passe a écrit n'est pas encore lisible.
+                let written = pair(&self.attachments, self.target).unwrap();
+                self.unsettled.push(pair(&self.images, written).unwrap());
                 Vec::new()
             }
-            VK_COMMAND_TYPE_vkCmdBindPipeline_EXT
-            | VK_COMMAND_TYPE_vkCmdBindDescriptorSets_EXT
-            | VK_COMMAND_TYPE_vkCmdPushConstants_EXT
-            | VK_COMMAND_TYPE_vkCmdDraw_EXT => {
-                assert!(self.in_pass, "tirage hors d'une passe");
+            VK_COMMAND_TYPE_vkCmdPushConstants_EXT => {
+                assert!(self.in_pass, "constantes poussées hors d'une passe");
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT => {
+                assert!(self.recording && !self.in_pass, "barrière mal placée");
+                // Écriture de cible de couleur (0x100) rendue lisible aux
+                // nuanceurs (0x20).
+                if word(command, 19) & 0x100 != 0 && word(command, 20) & 0x20 != 0 {
+                    let image = wide(100);
+                    self.unsettled.retain(|i| *i != image);
+                }
                 Vec::new()
             }
             VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT
-            | VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT
-            | VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT => {
+            | VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT => {
                 assert!(self.recording && !self.in_pass, "copie mal placée");
                 Vec::new()
             }
@@ -338,6 +436,7 @@ fn layer(id: u32, rect: Rect, content: Content, system: bool) -> Layer {
         content,
         opacity: 255,
         system,
+        material: Material::None,
     }
 }
 
@@ -402,11 +501,12 @@ fn the_card_opens_and_plays_a_frame_in_a_valid_order() {
     assert_eq!(pixels.len(), 32 * 32);
     carte.close().unwrap();
     assert!(!host.recording && !host.in_pass && !host.signaled);
-    // Deux passes (celle qui efface l'écran à l'ouverture, celle de
-    // l'image), quatre tirages : le fond, puis les trois couches.
+    // Trois passes (celles qui effacent l'écran et le relais du flou à
+    // l'ouverture, celle de l'image), quatre tirages : le fond, puis les
+    // trois couches.
     assert_eq!(
         host.of(VK_COMMAND_TYPE_vkCmdBeginRenderPass_EXT, 0).len(),
-        2
+        3
     );
     assert_eq!(host.of(VK_COMMAND_TYPE_vkCmdDraw_EXT, 0).len(), 4);
     // Tout ce qui a été créé est détruit.
@@ -674,19 +774,21 @@ fn an_upload_that_fails_leaves_no_surface_with_unknown_pixels() {
 
 #[test]
 fn the_memory_budget_is_judged_before_anything_is_created() {
-    // L'écran (32 × 32 × 4) et le tampon de transfert ne tiennent pas.
+    // L'écran (32 × 32 × 4), son relais pour le flou (autant) et le tampon
+    // de transfert ne tiennent pas.
     let mut host = Docile::new();
-    let fault = CarteVulkan::new(&mut host, 32, 32, STAGING, 4096 + 64 * 1024 - 1)
+    let fault = CarteVulkan::new(&mut host, 32, 32, STAGING, 2 * 4096 + 64 * 1024 - 1)
         .err()
         .unwrap();
     assert_eq!(fault.cause, Cause::Budget);
     assert!(host.log.is_empty(), "refusé avant toute commande");
 
-    // Juste assez pour l'écran, le tampon et une surface de 4096 octets.
+    // Juste assez pour l'écran, son relais, le tampon et une surface de
+    // 4096 octets.
     let mut host = Docile::new();
-    let budget = 4096 + 64 * 1024 + 4096;
+    let budget = 2 * 4096 + 64 * 1024 + 4096;
     let mut carte = CarteVulkan::new(&mut host, 32, 32, STAGING, budget).unwrap();
-    assert_eq!(carte.used(), 4096 + 64 * 1024);
+    assert_eq!(carte.used(), 2 * 4096 + 64 * 1024);
     carte.upload(SurfaceId(1), 8, 8, &[0; 64]).unwrap();
     assert_eq!(carte.used(), budget);
     drop(carte);
@@ -703,7 +805,7 @@ fn the_memory_budget_is_judged_before_anything_is_created() {
     // Remplacer une surface rend d'abord ce qu'elle tenait ; l'oublier aussi.
     carte.upload(SurfaceId(1), 4, 4, &[0; 16]).unwrap();
     carte.forget(SurfaceId(1));
-    assert_eq!(carte.used(), 4096 + 64 * 1024);
+    assert_eq!(carte.used(), 2 * 4096 + 64 * 1024);
     carte.upload(SurfaceId(2), 8, 8, &[0; 64]).unwrap();
     let _ = images;
 }
@@ -880,4 +982,177 @@ fn the_background_of_a_pass_is_opaque_whatever_the_scene_says() {
         .map(|i| f32::from_bits(word(push, i)))
         .collect();
     assert_eq!(colour, [16.0 / 255.0, 32.0 / 255.0, 48.0 / 255.0, 1.0]);
+}
+
+/// Les douze flottants du bloc de constantes d'un `vkCmdPushConstants`.
+fn block(push: &[u8]) -> Vec<f32> {
+    (push.len() / 4 - 12..push.len() / 4)
+        .map(|i| f32::from_bits(word(push, i)))
+        .collect()
+}
+
+fn last_handle(command: &[u8]) -> u64 {
+    u64::from_le_bytes(command[command.len() - 8..].try_into().unwrap())
+}
+
+#[test]
+fn a_blur_goes_through_the_relay_and_comes_back_to_the_screen() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte
+        .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+        .unwrap();
+    let since = carte.transport().log.len();
+    let clip = Rect::new(2, 2, 24, 20);
+    let dst = Rect::new(4, 8, 16, 8);
+    carte.begin(clip, 0xFF00_0000).unwrap();
+    let couche = Tirage::Couche {
+        dst: Rect::new(4, 8, 8, 8),
+        surface: SurfaceId(1),
+        x: 0,
+        y: 0,
+        opacity: 255,
+        opaque: false,
+    };
+    carte.draw(&couche).unwrap();
+    carte.draw(&Tirage::Flou { dst }).unwrap();
+    // La passe continue après le flou, sur l'écran.
+    carte.draw(&couche).unwrap();
+    carte.end().unwrap();
+    carte.present().unwrap();
+    drop(carte);
+    // Trois passes de rendu : l'écran, le relais, l'écran de nouveau ; et
+    // l'hôte n'a vu aucun tirage lire l'image qu'il écrit (il paniquerait).
+    let targets = &host.targets[host.targets.len() - 3..];
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    // Le relais n'est écrit que dans le rectangle flouté ; l'écran retrouve
+    // toute sa passe.
+    let areas = &host.areas[host.areas.len() - 3..];
+    assert_eq!(areas, [[2, 2, 24, 20], [4, 8, 16, 8], [2, 2, 24, 20]]);
+    assert_eq!(
+        host.of(VK_COMMAND_TYPE_vkCmdBeginRenderPass_EXT, since)
+            .len(),
+        3
+    );
+    // Cinq tirages : fond, couche, flou des lignes, flou des colonnes,
+    // couche.
+    let pushes = host.of(VK_COMMAND_TYPE_vkCmdPushConstants_EXT, since);
+    assert_eq!(pushes.len(), 5);
+    let (rows, columns) = (block(pushes[2]), block(pushes[3]));
+    // Le même quadrilatère et le même rectangle de texture pour les deux :
+    // le flou lit là où il écrit, dans l'autre image.
+    assert_eq!(rows[..8], columns[..8]);
+    assert_eq!(
+        rows[..4],
+        [-0.75, -0.5, 1.0, 0.5],
+        "(4, 8, 16, 8) sur 32 × 32"
+    );
+    assert_eq!(rows[4..8], [0.125, 0.25, 0.5, 0.25]);
+    // Le pas d'un texel et les centres des texels de bord, le long des
+    // lignes puis des colonnes.
+    assert_eq!(rows[8..11], [1.0 / 32.0, 4.5 / 32.0, 19.5 / 32.0]);
+    assert_eq!(columns[8..11], [1.0 / 32.0, 8.5 / 32.0, 15.5 / 32.0]);
+    // Les deux passes du flou remplacent : pas de mélange, tout est écrit.
+    let bound: Vec<u64> = host
+        .of(VK_COMMAND_TYPE_vkCmdBindPipeline_EXT, since)
+        .iter()
+        .map(|c| last_handle(c))
+        .collect();
+    assert_eq!(bound.len(), 5);
+    assert_ne!(bound[2], bound[3]);
+    let pipelines = host.of(VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT, 0);
+    for handle in [bound[2], bound[3]] {
+        let made = pipelines.iter().find(|c| last_handle(c) == handle).unwrap();
+        assert_eq!(blend_of(made), (0, 0xF));
+    }
+}
+
+#[test]
+fn a_blur_out_of_its_pass_is_refused_without_a_command() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let since = carte.transport().log.len();
+    let blur = |x: i32, w: u32| Tirage::Flou {
+        dst: Rect::new(x, 8, w, 4),
+    };
+    assert_eq!(carte.draw(&blur(8, 4)), Err(CarteError::Sequence));
+    assert_eq!(carte.transport().log.len(), since);
+    carte.begin(Rect::new(8, 8, 8, 8), 0).unwrap();
+    let since = carte.transport().log.len();
+    assert_eq!(carte.draw(&blur(6, 4)), Err(CarteError::Bounds));
+    assert_eq!(carte.draw(&blur(8, 0)), Err(CarteError::Bounds));
+    assert_eq!(carte.transport().log.len(), since);
+    carte.draw(&blur(8, 8)).unwrap();
+    carte.end().unwrap();
+    carte.present().unwrap();
+}
+
+#[test]
+fn a_frame_with_a_blur_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
+    let mut scene = Scene::new(32, 32, 0xFF10_2030);
+    scene
+        .push(layer(
+            1,
+            Rect::new(0, 0, 32, 32),
+            Content::Surface(SurfaceId(1)),
+            false,
+        ))
+        .unwrap();
+    let mut glass = layer(
+        2,
+        Rect::new(8, 8, 16, 16),
+        Content::Fill(0x4000_0000),
+        false,
+    );
+    glass.material = Material::Blur;
+    scene.push(glass).unwrap();
+    let mut failed = 0;
+    for rank in 0..64 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte
+            .upload(SurfaceId(1), 8, 8, &[0xFF00_FF00; 64])
+            .unwrap();
+        arm(&mut carte, rank);
+        if render(&mut carte, &scene.frame()).is_err() {
+            failed += 1;
+        }
+        disarm(&mut carte);
+        render(&mut carte, &scene.frame()).unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+        carte
+            .pixels()
+            .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+        carte
+            .close()
+            .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
+        assert!(
+            !host.recording && !host.in_pass && !host.signaled,
+            "rang {rank}"
+        );
+    }
+    // Le flou ajoute une dizaine d'appels à l'image ; chacun a échoué une
+    // fois.
+    assert!((22..64).contains(&failed), "{failed} rangs d'échec");
+}
+
+#[test]
+fn the_relay_of_the_blur_is_judged_against_what_the_screen_left_of_the_budget() {
+    // L'hôte annonce 6 000 octets par image de 32 × 32 : l'écran tient, le
+    // relais dépasse d'un octet ce qui reste.
+    let mut host = Docile::new();
+    host.image_bytes = 6000;
+    let fault = CarteVulkan::new(&mut host, 32, 32, STAGING, 64 * 1024 + 2 * 6000 - 1)
+        .err()
+        .unwrap();
+    assert_eq!(fault.cause, Cause::Budget);
+    let mut host = Docile::new();
+    host.image_bytes = 6000;
+    let carte = CarteVulkan::new(&mut host, 32, 32, STAGING, 64 * 1024 + 2 * 6000).unwrap();
+    assert_eq!(carte.used(), 64 * 1024 + 2 * 6000);
+}
+
+#[test]
+fn the_shaders_and_the_reference_blur_with_the_same_weights() {
+    assert_eq!(opale_nuanceur::nuanceurs::FLOU, opale_rendu::FLOU);
 }

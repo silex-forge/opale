@@ -14,7 +14,7 @@
 )]
 
 use opale_rendu::{Carte, CarteError, FausseCarte, MAX_SIDE, RenduError, Tirage, render};
-use opale_scene::{Content, Layer, LayerId, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 
 const RED: u32 = 0xFFFF_0000;
 
@@ -26,6 +26,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
         content: Content::Fill(RED),
         opacity: 255,
         system: false,
+        material: Material::None,
     };
     let system = Layer {
         id: LayerId(2),
@@ -33,6 +34,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
         content: Content::Surface(SurfaceId(7)),
         opacity: 255,
         system: true,
+        material: Material::None,
     };
     scene.push(app).unwrap();
     scene.push(system).unwrap();
@@ -175,6 +177,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             content: Content::Fill(0xC080_4020),
             opacity: 200,
             system: false,
+            material: Material::None,
         },
         Layer {
             id: LayerId(2),
@@ -182,6 +185,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             content: Content::Surface(SurfaceId(1)),
             opacity: 255,
             system: false,
+            material: Material::None,
         },
         Layer {
             id: LayerId(3),
@@ -189,6 +193,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             content: Content::Fill(0xFF00_8000),
             opacity: 90,
             system: false,
+            material: Material::None,
         },
     ];
     for layer in layers {

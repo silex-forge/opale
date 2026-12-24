@@ -26,6 +26,12 @@ pub struct Total {
     pub compared: u64,
     /// Plus grand écart d'un canal à la référence.
     pub worst: u32,
+    /// Flous joués par la carte, et pixels floutés.
+    pub blurs: u64,
+    /// Pixels floutés.
+    pub blurred: u64,
+    /// Tirages translucides joués.
+    pub translucent: u64,
     /// Nom de la carte.
     pub carte: String,
     /// Carte matérielle.
@@ -52,6 +58,9 @@ pub fn run(session: &mut Session, scenes: u64, tolerance: u32) -> Result<Total> 
         total.idle += u64::from(bilan.idle);
         total.compared += bilan.full;
         total.worst = total.worst.max(bilan.worst);
+        total.blurs += bilan.blurs;
+        total.blurred += bilan.blurred;
+        total.translucent += bilan.translucent;
         total.carte = carte.name().to_owned();
         total.hardware = carte.hardware();
         carte

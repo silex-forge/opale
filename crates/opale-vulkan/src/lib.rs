@@ -24,7 +24,8 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use opale_nuanceur::nuanceurs::{
-    FRAGMENT_APLAT_SPV, FRAGMENT_COUCHE_SPV, PUSH_SIZE, SOMMET_QUAD_SPV,
+    FRAGMENT_APLAT_SPV, FRAGMENT_COUCHE_SPV, FRAGMENT_FLOU_COLONNES_SPV, FRAGMENT_FLOU_LIGNES_SPV,
+    PUSH_SIZE, SOMMET_QUAD_SPV,
 };
 use opale_rendu::{Carte, CarteError, MAX_SIDE, MAX_SURFACES, Tirage};
 use opale_scene::{Rect, SurfaceId};
@@ -220,6 +221,24 @@ enum Encre {
     /// `Couche` d'une couche du système : couleurs écrites sans mélange,
     /// alpha de l'écran gardé.
     Opaque,
+    /// Première passe du flou : de l'écran vers le relais, sans mélange.
+    FlouLignes,
+    /// Seconde passe du flou : du relais vers l'écran, sans mélange.
+    FlouColonnes,
+}
+
+impl Encre {
+    /// Le rang du pipeline de cette encre.
+    const fn rank(self) -> usize {
+        match self {
+            Self::Efface => 0,
+            Self::Aplat => 1,
+            Self::Couche => 2,
+            Self::Opaque => 3,
+            Self::FlouLignes => 4,
+            Self::FlouColonnes => 5,
+        }
+    }
 }
 
 /// Les objets à détruire à la fermeture, dans l'ordre de leur création.
@@ -254,8 +273,16 @@ pub struct CarteVulkan<T: Transport> {
     pass_load: VkRenderPass,
     screen: VkImage,
     framebuffer: VkFramebuffer,
+    /// Le relais du flou : une image de la taille de l'écran, où va la
+    /// première passe et que lit la seconde. Une image ne se lit pas
+    /// pendant qu'on l'écrit.
+    relay: VkImage,
+    relay_framebuffer: VkFramebuffer,
+    /// Les jeux de descripteurs qui donnent à lire l'écran et le relais.
+    screen_set: VkDescriptorSet,
+    relay_set: VkDescriptorSet,
     layout: VkPipelineLayout,
-    pipelines: [VkPipeline; 4],
+    pipelines: [VkPipeline; 6],
     texture_layout: VkDescriptorSetLayout,
     pool: VkDescriptorPool,
     sampler_set: VkDescriptorSet,
@@ -515,9 +542,10 @@ impl<T: Transport> CarteVulkan<T> {
         {
             return Err(bounds("taille de l'écran"));
         }
-        if pixels.saturating_add(staging_bytes) > budget {
+        // L'écran, son relais pour le flou et le tampon de transfert.
+        if pixels.saturating_mul(2).saturating_add(staging_bytes) > budget {
             return Err(Erreur {
-                what: "écran et tampon de transfert",
+                what: "écran, relais et tampon de transfert",
                 cause: Cause::Budget,
             });
         }
@@ -788,6 +816,42 @@ impl<T: Transport> CarteVulkan<T> {
         )?;
         objects.push(Objet::Framebuffer(framebuffer));
 
+        // --- Le relais du flou, compté au budget comme l'écran.
+        let usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        let room = budget
+            .saturating_sub(staging_bytes)
+            .saturating_sub(screen_bytes);
+        let (relay, relay_memory, relay_view, relay_bytes) = Atelier {
+            lien: &mut lien,
+            device,
+            memory: &memory,
+            garbage: &mut Vec::new(),
+        }
+        .image(width, height, usage, room)?;
+        objects.extend([
+            Objet::Image(relay),
+            Objet::Memory(relay_memory),
+            Objet::View(relay_view),
+        ]);
+        let relay_framebuffer = VkFramebuffer(lien.transport.id());
+        let views = [relay_view];
+        let info = VkFramebufferCreateInfo {
+            render_pass: pass_load,
+            attachment_count: 1,
+            p_attachments: &views,
+            width,
+            height,
+            layers: 1,
+            ..Default::default()
+        };
+        let mut made = relay_framebuffer;
+        lien.done(
+            "vkCreateFramebuffer",
+            &|e, f| vk_create_framebuffer(e, f, device, &info, &relay_framebuffer),
+            |d| vk_create_framebuffer_reply(d, &mut made),
+        )?;
+        objects.push(Objet::Framebuffer(relay_framebuffer));
+
         // --- Échantillonneur de la passe (au plus proche), descripteurs.
         let sampler = VkSampler(lien.transport.id());
         let info = VkSamplerCreateInfo {
@@ -842,7 +906,7 @@ impl<T: Transport> CarteVulkan<T> {
         let sizes = [
             VkDescriptorPoolSize {
                 r#type: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                descriptor_count: surfaces.saturating_add(2),
+                descriptor_count: surfaces.saturating_add(4),
             },
             VkDescriptorPoolSize {
                 r#type: VK_DESCRIPTOR_TYPE_SAMPLER,
@@ -851,7 +915,7 @@ impl<T: Transport> CarteVulkan<T> {
         ];
         let info = VkDescriptorPoolCreateInfo {
             flags: 0,
-            max_sets: surfaces.saturating_add(3),
+            max_sets: surfaces.saturating_add(5),
             pool_size_count: 2,
             p_pool_sizes: &sizes,
         };
@@ -895,7 +959,46 @@ impl<T: Transport> CarteVulkan<T> {
             vk_update_descriptor_sets(e, f, device, 1, &writes, 0, &[])
         })?;
 
-        // --- Pipelines : un quadrilatère en bande, trois encres.
+        // --- L'écran et le relais, donnés à lire au flou. Ils restent en
+        // disposition générale.
+        let mut readable = [VkDescriptorSet(0); 2];
+        for (set, view) in readable.iter_mut().zip([screen_view, relay_view]) {
+            *set = VkDescriptorSet(lien.transport.id());
+            let target = *set;
+            let layouts = [texture_layout];
+            let info = VkDescriptorSetAllocateInfo {
+                descriptor_pool: pool,
+                descriptor_set_count: 1,
+                p_set_layouts: &layouts,
+            };
+            let mut made = [target];
+            lien.done(
+                "vkAllocateDescriptorSets",
+                &|e, f| vk_allocate_descriptor_sets(e, f, device, &info, &[target]),
+                |d| vk_allocate_descriptor_sets_reply(d, &mut made),
+            )?;
+            let images = [VkDescriptorImageInfo {
+                sampler: VkSampler(0),
+                image_view: view,
+                image_layout: VK_IMAGE_LAYOUT_GENERAL,
+            }];
+            let writes = [VkWriteDescriptorSet {
+                dst_set: target,
+                dst_binding: 0,
+                dst_array_element: 0,
+                descriptor_count: 1,
+                descriptor_type: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                p_image_info: &images,
+                p_buffer_info: &[],
+                p_texel_buffer_view: &[],
+            }];
+            lien.run("vkUpdateDescriptorSets", &|e, f| {
+                vk_update_descriptor_sets(e, f, device, 1, &writes, 0, &[])
+            })?;
+        }
+        let [screen_set, relay_set] = readable;
+
+        // --- Pipelines : un quadrilatère en bande, six encres.
         let layout = VkPipelineLayout(lien.transport.id());
         let stages_both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         let ranges = [VkPushConstantRange {
@@ -918,12 +1021,14 @@ impl<T: Transport> CarteVulkan<T> {
         )?;
         objects.push(Objet::Layout(layout));
 
-        let mut modules = [VkShaderModule(0); 3];
-        for (module, spv) in
-            modules
-                .iter_mut()
-                .zip([SOMMET_QUAD_SPV, FRAGMENT_APLAT_SPV, FRAGMENT_COUCHE_SPV])
-        {
+        let mut modules = [VkShaderModule(0); 5];
+        for (module, spv) in modules.iter_mut().zip([
+            SOMMET_QUAD_SPV,
+            FRAGMENT_APLAT_SPV,
+            FRAGMENT_COUCHE_SPV,
+            FRAGMENT_FLOU_LIGNES_SPV,
+            FRAGMENT_FLOU_COLONNES_SPV,
+        ]) {
             *module = VkShaderModule(lien.transport.id());
             let code = words(spv);
             let info = VkShaderModuleCreateInfo {
@@ -940,19 +1045,22 @@ impl<T: Transport> CarteVulkan<T> {
             )?;
             objects.push(Objet::Module(target));
         }
-        let [vertex, fill, layer] = modules;
+        let [vertex, fill, layer, blur_rows, blur_columns] = modules;
 
         let full = Rect::new(0, 0, width, height);
         // (nuanceur de fragments, mélange, masque d'écriture) de chaque
         // encre, dans l'ordre d'`Encre`. La couche du système écrit ses
         // couleurs sans mélange et laisse l'alpha de l'écran, toujours
         // opaque depuis le fond de la passe.
-        let mut pipelines = [VkPipeline(0); 4];
+        // Les deux passes du flou remplacent ce qu'elles couvrent.
+        let mut pipelines = [VkPipeline(0); 6];
         for (pipeline, (fragment, blend, mask)) in pipelines.iter_mut().zip([
             (fill, 0, 0xF),
             (fill, 1, 0xF),
             (layer, 1, 0xF),
             (layer, 0, 0x7),
+            (blur_rows, 0, 0xF),
+            (blur_columns, 0, 0xF),
         ]) {
             *pipeline = VkPipeline(lien.transport.id());
             let stages = [
@@ -1168,6 +1276,10 @@ impl<T: Transport> CarteVulkan<T> {
             pass_load,
             screen,
             framebuffer,
+            relay,
+            relay_framebuffer,
+            screen_set,
+            relay_set,
             layout,
             pipelines,
             texture_layout,
@@ -1192,25 +1304,30 @@ impl<T: Transport> CarteVulkan<T> {
             fault: None,
             max_side,
             budget,
-            used: screen_bytes.saturating_add(staging_held),
+            used: screen_bytes
+                .saturating_add(relay_bytes)
+                .saturating_add(staging_held),
         };
 
-        // --- L'écran naît noir et transparent.
+        // --- L'écran et le relais naissent noirs et transparents, en
+        // disposition générale.
         carte.record()?;
         let clears = [VkClearValue::Color(VkClearColorValue::Float32([0.0; 4]))];
-        let info = VkRenderPassBeginInfo {
-            render_pass: pass_clear,
-            framebuffer,
-            render_area: area(full),
-            clear_value_count: 1,
-            p_clear_values: &clears,
-        };
-        carte.lien.run("vkCmdBeginRenderPass", &|e, f| {
-            vk_cmd_begin_render_pass(e, f, commands, &info, VK_SUBPASS_CONTENTS_INLINE)
-        })?;
-        carte.lien.run("vkCmdEndRenderPass", &|e, f| {
-            vk_cmd_end_render_pass(e, f, commands)
-        })?;
+        for target in [framebuffer, relay_framebuffer] {
+            let info = VkRenderPassBeginInfo {
+                render_pass: pass_clear,
+                framebuffer: target,
+                render_area: area(full),
+                clear_value_count: 1,
+                p_clear_values: &clears,
+            };
+            carte.lien.run("vkCmdBeginRenderPass", &|e, f| {
+                vk_cmd_begin_render_pass(e, f, commands, &info, VK_SUBPASS_CONTENTS_INLINE)
+            })?;
+            carte.lien.run("vkCmdEndRenderPass", &|e, f| {
+                vk_cmd_end_render_pass(e, f, commands)
+            })?;
+        }
         carte.submit()?;
         Ok(carte)
     }
@@ -1595,6 +1712,77 @@ impl<T: Transport> CarteVulkan<T> {
         Ok(())
     }
 
+    /// Ouvre chez l'hôte une passe qui garde ce que la cible porte.
+    fn open_pass(&mut self, framebuffer: VkFramebuffer, zone: Rect) -> Result<(), Erreur> {
+        let (commands, pass) = (self.commands, self.pass_load);
+        let info = VkRenderPassBeginInfo {
+            render_pass: pass,
+            framebuffer,
+            render_area: area(zone),
+            clear_value_count: 0,
+            p_clear_values: &[],
+        };
+        self.lien.run("vkCmdBeginRenderPass", &|e, f| {
+            vk_cmd_begin_render_pass(e, f, commands, &info, VK_SUBPASS_CONTENTS_INLINE)
+        })?;
+        // La passe est ouverte chez l'hôte dès maintenant.
+        self.pass = Some(zone);
+        Ok(())
+    }
+
+    /// Ferme la passe ouverte chez l'hôte.
+    fn close_pass(&mut self) -> Result<(), Erreur> {
+        let commands = self.commands;
+        self.lien.run("vkCmdEndRenderPass", &|e, f| {
+            vk_cmd_end_render_pass(e, f, commands)
+        })?;
+        self.pass = None;
+        Ok(())
+    }
+
+    /// Ce qu'une passe vient d'écrire dans cette image devient lisible par
+    /// les nuanceurs de la suivante.
+    fn readable(&mut self, image: VkImage) -> Result<(), Erreur> {
+        self.barrier(
+            image,
+            (
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT,
+            ),
+            (VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL),
+            (
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            ),
+        )
+    }
+
+    /// Le flou de `dst`, dans la passe `clip` de l'écran : la passe est
+    /// fermée, les lignes sont floutées de l'écran vers le relais, puis les
+    /// colonnes du relais vers l'écran, dans la passe rouverte.
+    fn blur(&mut self, clip: Rect, dst: Rect) -> Result<(), Erreur> {
+        let (width, height) = (self.width, self.height);
+        let rect = geometrie::quad(dst, width, height);
+        let (x, y) = (
+            u32::try_from(dst.x).map_err(|_| bounds("flou"))?,
+            u32::try_from(dst.y).map_err(|_| bounds("flou"))?,
+        );
+        let uv = geometrie::texels(x, y, dst.w, dst.h, width, height);
+        let rows = geometrie::push(rect, uv, geometrie::taps(x, dst.w, width));
+        let columns = geometrie::push(rect, uv, geometrie::taps(y, dst.h, height));
+        let (screen, relay) = (self.screen, self.relay);
+        let (screen_set, relay_set) = (self.screen_set, self.relay_set);
+        let (framebuffer, relay_framebuffer) = (self.framebuffer, self.relay_framebuffer);
+        self.close_pass()?;
+        self.readable(screen)?;
+        self.open_pass(relay_framebuffer, dst)?;
+        self.quad(Encre::FlouLignes, Some(screen_set), &rows)?;
+        self.close_pass()?;
+        self.readable(relay)?;
+        self.open_pass(framebuffer, clip)?;
+        self.quad(Encre::FlouColonnes, Some(relay_set), &columns)
+    }
+
     /// Un quadrilatère de cette encre.
     fn quad(
         &mut self,
@@ -1604,12 +1792,11 @@ impl<T: Transport> CarteVulkan<T> {
     ) -> Result<(), Erreur> {
         let (commands, layout) = (self.commands, self.layout);
         if self.bound != Some(encre) {
-            let pipeline = match (encre, self.pipelines) {
-                (Encre::Efface, [p, _, _, _])
-                | (Encre::Aplat, [_, p, _, _])
-                | (Encre::Couche, [_, _, p, _])
-                | (Encre::Opaque, [_, _, _, p]) => p,
-            };
+            let pipeline = self
+                .pipelines
+                .get(encre.rank())
+                .copied()
+                .ok_or(bounds("pipeline"))?;
             self.lien.run("vkCmdBindPipeline", &|e, f| {
                 vk_cmd_bind_pipeline(e, f, commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline)
             })?;
@@ -1942,7 +2129,7 @@ impl<T: Transport> Carte for CarteVulkan<T> {
             return Err(CarteError::Bounds);
         }
         self.ready()?;
-        let (commands, pass, framebuffer) = (self.commands, self.pass_load, self.framebuffer);
+        let framebuffer = self.framebuffer;
         // Le fond d'une passe est opaque, quoi que dise la scène.
         let block = geometrie::push(
             geometrie::quad(clip, self.width, self.height),
@@ -1950,27 +2137,16 @@ impl<T: Transport> Carte for CarteVulkan<T> {
             geometrie::colour(clear | 0xFF00_0000),
         );
         let begun = self.record().and_then(|()| {
-            let info = VkRenderPassBeginInfo {
-                render_pass: pass,
-                framebuffer,
-                render_area: area(clip),
-                clear_value_count: 0,
-                p_clear_values: &[],
-            };
-            self.lien.run("vkCmdBeginRenderPass", &|e, f| {
-                vk_cmd_begin_render_pass(e, f, commands, &info, VK_SUBPASS_CONTENTS_INLINE)
-            })?;
-            // La passe est ouverte chez l'hôte dès maintenant.
-            self.pass = Some(clip);
+            self.open_pass(framebuffer, clip)?;
             self.quad(Encre::Efface, None, &block)
         });
         begun.map_err(|e| self.device_error(e))
     }
 
     fn draw(&mut self, tirage: &Tirage) -> Result<(), CarteError> {
-        if self.pass.is_none() {
+        let Some(clip) = self.pass else {
             return Err(CarteError::Sequence);
-        }
+        };
         if self.broken {
             return Err(CarteError::Device);
         }
@@ -2014,6 +2190,10 @@ impl<T: Transport> Carte for CarteVulkan<T> {
                     geometrie::push(geometrie::quad(dst, self.width, self.height), uv, alpha),
                 )
             }
+            Tirage::Flou { dst } => {
+                self.inside(&dst)?;
+                return self.blur(clip, dst).map_err(|e| self.device_error(e));
+            }
         };
         self.quad(encre, set, &block)
             .map_err(|e| self.device_error(e))
@@ -2026,14 +2206,7 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         if self.broken {
             return Err(CarteError::Device);
         }
-        let commands = self.commands;
-        self.lien
-            .run("vkCmdEndRenderPass", &|e, f| {
-                vk_cmd_end_render_pass(e, f, commands)
-            })
-            .map_err(|e| self.device_error(e))?;
-        self.pass = None;
-        Ok(())
+        self.close_pass().map_err(|e| self.device_error(e))
     }
 
     fn present(&mut self) -> Result<(), CarteError> {
