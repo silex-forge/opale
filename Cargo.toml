@@ -5,12 +5,13 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/opale-nuanceur",
     "crates/opale-vk",
     "outils/opale-gen",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"
@@ -19,6 +20,7 @@ publish = false
 
 # Les crates entre elles, par chemin : jamais rien d'autre dans le produit.
 [workspace.dependencies]
+opale-nuanceur = { path = "crates/opale-nuanceur" }
 opale-vk = { path = "crates/opale-vk" }
 
 # Lints du produit, les mêmes que Grès : `unsafe_code` refusé partout, et

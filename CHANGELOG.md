@@ -1,5 +1,35 @@
 # Journal des versions d'Opale
 
+## 0.2.0 — 2026-12-24 · « La lumière »
+
+Deuxième jalon : l'assembleur SPIR-V maison et les premiers nuanceurs.
+
+- **`opale-nuanceur`** (`no_std`, sans `unsafe`, sans allocation, sans
+  dépendance) : une représentation typée et bornée des nuanceurs (au plus
+  128 nœuds en ligne droite, ni boucle ni branche), son jugement
+  (`Shader::check` : références vers l'arrière seulement, types, règles de
+  l'étage, bloc de constantes poussées en std430 sans recouvrement), et
+  l'émetteur SPIR-V 1.0 (`spirv::emit`) à identifiants fixes.
+- **Quatre nuanceurs** : `sommet-triangle`, `fragment-aplat`, `sommet-quad`,
+  `fragment-couche`, avec leurs modules commités (`spv/`, de 404 à 1 124
+  octets) ; un essai refuse un module qui n'est pas celui que l'émetteur
+  écrit, ou un fichier de `spv/` sans nuanceur.
+- **Validation** : `naga` 31 en dépendance d'essai de l'hôte seulement
+  (décision provisoire Q2) lit et valide les quatre modules ; l'essai a
+  d'abord échoué (échantillonneur combiné que `naga` ne lit pas :
+  `InvalidId(99)`), d'où le choix ci-dessous. `spirv-val` de Khronos les
+  accepte aussi (joué à la main, hors porte).
+- **Sens des nuanceurs** : un interprète de la représentation, dans les
+  essais, vérifie ce que chacun calcule.
+- **Écart par rapport à la conception** : texture et échantillonneur
+  séparés (ensemble 0 pour les textures, ensemble 1 pour l'échantillonneur
+  de la passe), dit au README.
+- La porte refuse toujours toute dépendance tierce normale ou de
+  construction dans le produit ; `naga` n'entre que par
+  `[dev-dependencies]`.
+- Non prouvé à ce jalon : qu'un pilote Vulkan accepte ces modules et rende
+  ce que l'interprète calcule.
+
 ## 0.1.0 — 2026-12-24 · « Le fil »
 
 Premier jalon : l'encodage Venus, engendré.

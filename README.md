@@ -13,10 +13,11 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.1.0** — premier jalon : l'encodage Venus du sous-ensemble de
+**État : 0.2.0** — deux jalons : l'encodage Venus du sous-ensemble de
 Vulkan dont Opale a besoin, engendré depuis les registres XML par liste
-blanche et comparé octet par octet à des flux de référence. Rien ne tourne
-encore sur Silex ; ce dépôt n'est pas publié.
+blanche et comparé octet par octet à des flux de référence ; l'assembleur
+SPIR-V maison et les quatre premiers nuanceurs, validés par un lecteur
+indépendant. Rien ne tourne encore sur Silex ; ce dépôt n'est pas publié.
 
 La conception complète (état des lieux, protocole Venus, architecture,
 jalons O0 à O7, carte Intel) est dans le dépôt de l'assemblage :
@@ -53,6 +54,7 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 | Chemin | Rôle | `no_std` |
 |---|---|---|
 | `crates/opale-vk` | sous-ensemble de Vulkan : types, structures, une fonction d'encodage par commande, le décodage des réponses. Source **engendré** (`src/genere.rs`), plus le flux écrit à la main (`src/cs.rs`). Aucune allocation | oui |
+| `crates/opale-nuanceur` | nuanceurs : représentation typée et bornée (`Shader`, `Node`), son jugement (`check`), l'émetteur SPIR-V (`spirv::emit`), les nuanceurs du produit et leurs modules commités (`spv/`). Aucune allocation | oui |
 | `outils/opale-gen` | générateur d'`opale-vk` : lecteur XML minimal, registre, émission. Hôte, aucune dépendance | non |
 | `tiers/venus/` | les trois registres XML, copiés de venus-protocol à une révision épinglée, avec leurs avis de licence (`PROVENANCE.md`, `SHA256SUMS`) | — |
 
@@ -105,6 +107,50 @@ octets sont ceux du pilote de référence. Ce qu'ils ne prouvent pas : le
 décodage des réponses (seulement éprouvé sur des réponses écrites à la main,
 jusqu'au jalon du banc vtest), ni les 57 autres commandes (mêmes règles,
 non comparées).
+
+## Nuanceurs : un assembleur SPIR-V maison
+
+Aucun compilateur de nuanceurs dans la chaîne. Un nuanceur est une suite de
+nœuds en ligne droite (`opale_nuanceur::Node`) : chaque nœud calcule une
+valeur à partir de nœuds déjà écrits, sans boucle ni branche, si bien que
+son coût ne dépend pas des valeurs traitées. `Shader::check` juge la
+description (références, types, règles de l'étage, disposition std430 du
+bloc de constantes poussées) ; `spirv::emit` écrit le module SPIR-V 1.0 dans
+une tranche bornée, avec des identifiants fixes, sans table ni allocation.
+
+C'est la représentation qui se réutilisera pour une carte sans pilote
+Vulkan, pas le SPIR-V.
+
+| Nuanceur | Étage | Rôle |
+|---|---|---|
+| `sommet-triangle` | sommets | les trois sommets du premier triangle, d'après le rang du sommet, sans tampon |
+| `fragment-aplat` | fragments | `Aplat` : la couleur du bloc de constantes poussées |
+| `sommet-quad` | sommets | un quadrilatère en bande : rectangle et rectangle de texture pris du bloc |
+| `fragment-couche` | fragments | `Couche` : la texture (prémultipliée) fois l'opacité |
+
+Les modules commités (`crates/opale-nuanceur/spv/*.spv`) sont exactement ce
+que l'émetteur écrit : un essai le vérifie, et
+`OPALE_REGENERER=1 cargo test -p opale-nuanceur` les réécrit.
+
+Preuves :
+
+- **forme** : `naga` (dépendance d'essai de l'hôte seulement, décision
+  provisoire Q2) lit et valide chaque module, y trouve le point d'entrée du
+  bon étage, et refuse un module abîmé ; `spirv-val` de Khronos
+  (`--target-env vulkan1.1`), joué à la main sur l'hôte le 2026-12-24, les
+  accepte aussi (il n'est pas dans la porte : ce serait un outil C) ;
+- **sens** : un petit interprète de la représentation, dans les essais,
+  vérifie ce que chaque nuanceur calcule (les trois coins du triangle, les
+  quatre coins et coordonnées du quadrilatère, texture fois opacité).
+  L'interprète juge la description, pas le SPIR-V émis : que le module
+  calcule la même chose n'est prouvé que par le rendu réel (jalon du banc).
+
+Écart par rapport à la conception : texture et échantillonneur sont
+**séparés** (textures dans l'ensemble 0, l'échantillonneur de la passe dans
+l'ensemble 1) au lieu d'un échantillonneur combiné. Le lecteur SPIR-V de
+`naga` ne lit pas les échantillonneurs combinés ; et la séparation sert la
+règle de la conception (au plus proche au repos, bilinéaire pendant une
+transition) : on change d'échantillonneur sans toucher aux textures.
 
 ## Vérifier
 
