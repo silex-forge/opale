@@ -1,0 +1,19 @@
+[package]
+name = "opale-vulkan"
+description = "La carte Vulkan d'Opale : le trait Carte réalisé par des commandes Venus, au-dessus d'un transport."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+opale-nuanceur.workspace = true
+opale-rendu.workspace = true
+opale-scene.workspace = true
+opale-venus.workspace = true
+opale-vk.workspace = true

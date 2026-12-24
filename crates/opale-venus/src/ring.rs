@@ -160,6 +160,12 @@ impl Ring {
         self.tail.wrapping_sub(self.head)
     }
 
+    /// La position d'écriture : le numéro de la dernière commande écrite.
+    #[must_use]
+    pub fn tail(&self) -> u32 {
+        self.tail
+    }
+
     /// Perd l'anneau pour de bon, et rend la raison.
     fn lose(&mut self, reason: RingError) -> RingError {
         self.dead = Some(reason);

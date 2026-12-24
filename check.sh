@@ -86,7 +86,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 if [[ "$mode" == "--carte" ]]; then
     step "bout en bout : virgl_test_server --venus et la carte de l'hôte"
-    cargo run -p opale-banc --locked -- triangle
+    # Triangle, anneau (plein, refus de l'hôte, head menteur) et composition
+    # (les scènes au hasard de la carte logicielle), sur la carte de l'hôte.
+    cargo run --release -p opale-banc --locked -- tout
 fi
 
 printf '\nPorte verte.\n'

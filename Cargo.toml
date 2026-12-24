@@ -9,6 +9,7 @@ members = [
     "crates/opale-rendu",
     "crates/opale-scene",
     "crates/opale-venus",
+    "crates/opale-vulkan",
     "crates/opale-vk",
     "outils/opale-banc",
     "outils/opale-essai",
@@ -16,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"
@@ -30,6 +31,7 @@ opale-rendu = { path = "crates/opale-rendu" }
 opale-scene = { path = "crates/opale-scene" }
 opale-venus = { path = "crates/opale-venus" }
 opale-vk = { path = "crates/opale-vk" }
+opale-vulkan = { path = "crates/opale-vulkan" }
 
 # Lints du produit, les mêmes que Grès : `unsafe_code` refusé partout, et
 # chaque crate le verrouille en plus par `#![forbid(unsafe_code)]`.

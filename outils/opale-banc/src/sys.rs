@@ -128,6 +128,9 @@ pub fn send_fds(stream: &UnixStream, fds: &[std::os::fd::RawFd]) -> io::Result<(
 pub struct Mapping {
     ptr: *mut u8,
     len: usize,
+    /// Mémoire de la carte : ses lectures et ses écritures chassent les
+    /// caches du processeur (voir [`Mapping::flush`]).
+    card: bool,
 }
 
 impl Mapping {
@@ -169,7 +172,44 @@ impl Mapping {
         Ok(Self {
             ptr: ptr.cast(),
             len,
+            card: false,
         })
+    }
+
+    /// Projette une mémoire de la carte.
+    pub fn card(fd: &OwnedFd, len: usize) -> io::Result<Self> {
+        let mut mapping = Self::new(fd, len)?;
+        mapping.card = true;
+        Ok(mapping)
+    }
+
+    /// Chasse ces octets des caches du processeur, dans les deux sens : ce
+    /// qu'on vient d'écrire part en mémoire, ce qu'on va lire en reviendra.
+    ///
+    /// Sans cela, sur une carte Intel qui ne partage pas le dernier niveau
+    /// de cache avec le processeur, une mémoire de la carte projetée par son
+    /// descripteur (projection ordinaire, à cache) n'est pas cohérente : la
+    /// carte écrit en mémoire sans que le cache le sache, et on relit
+    /// l'image d'avant (mesuré le 2026-12-24 sans la purge : 13 à 54
+    /// relectures fausses sur 300 ; avec : 0). Le pilote Vulkan de l'hôte
+    /// fait de même pour ses propres projections.
+    fn flush(&self, offset: usize, len: usize) {
+        const LINE: usize = 64;
+        if !self.card {
+            return;
+        }
+        let start = offset - offset % LINE;
+        let end = offset + len;
+        // SAFETY: `mfence` n'a pas d'opérande ; `clflush` ne lit ni n'écrit,
+        // et chaque adresse est dans la projection (`start ≤ at < end ≤ len`,
+        // vérifié par l'appelant).
+        unsafe {
+            core::arch::x86_64::_mm_mfence();
+            for at in (start..end).step_by(LINE) {
+                core::arch::x86_64::_mm_clflush(self.ptr.add(at).cast_const());
+            }
+            core::arch::x86_64::_mm_mfence();
+        }
     }
 
     /// Le mot à ce décalage, s'il est aligné et dans la projection.
@@ -204,6 +244,7 @@ impl Shared for Mapping {
             // compilateur ne doit rien supposer de ce qu'elle contient.
             unsafe { self.ptr.add(offset + i).write_volatile(*byte) };
         }
+        self.flush(offset, bytes.len());
         Some(())
     }
 
@@ -211,6 +252,7 @@ impl Shared for Mapping {
         if offset.checked_add(out.len())? > self.len {
             return None;
         }
+        self.flush(offset, out.len());
         for (i, byte) in out.iter_mut().enumerate() {
             // SAFETY: `offset + i` est dans la projection (vérifié). La
             // lecture est volatile : le serveur peut écrire au même instant,

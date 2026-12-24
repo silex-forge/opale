@@ -1,0 +1,55 @@
+//! La géométrie des tirages : des pixels entiers aux flottants que lisent
+//! les nuanceurs. Fonctions pures.
+
+use opale_scene::Rect;
+
+/// Un entier d'écran (au plus 8 192) en flottant, exactement.
+#[must_use]
+pub fn small(value: u32) -> f32 {
+    f32::from(u16::try_from(value).unwrap_or(u16::MAX))
+}
+
+/// Le rectangle d'un tirage en coordonnées normalisées de Vulkan
+/// (`x, y, largeur, hauteur`, de −1 à 1, y vers le bas) sur un écran de
+/// cette taille. Le rectangle est dans l'écran.
+#[must_use]
+pub fn quad(rect: Rect, width: u32, height: u32) -> [f32; 4] {
+    let (w, h) = (small(width), small(height));
+    let x = small(u32::try_from(rect.x).unwrap_or(0));
+    let y = small(u32::try_from(rect.y).unwrap_or(0));
+    [
+        2.0 * x / w - 1.0,
+        2.0 * y / h - 1.0,
+        2.0 * small(rect.w) / w,
+        2.0 * small(rect.h) / h,
+    ]
+}
+
+/// La partie d'une surface que montre un tirage, en coordonnées de texture
+/// (`u, v, largeur, hauteur`, de 0 à 1). À l'échelle 1, le centre de chaque
+/// pixel du tirage tombe au centre d'un texel : l'échantillonnage au plus
+/// proche rend ce texel, exactement.
+#[must_use]
+pub fn texels(x: u32, y: u32, w: u32, h: u32, surface_w: u32, surface_h: u32) -> [f32; 4] {
+    let (sw, sh) = (small(surface_w), small(surface_h));
+    [small(x) / sw, small(y) / sh, small(w) / sw, small(h) / sh]
+}
+
+/// Une couleur `0xAARRGGBB` en flottants rouge, vert, bleu, alpha.
+#[must_use]
+pub fn colour(color: u32) -> [f32; 4] {
+    let [b, g, r, a] = color.to_le_bytes();
+    [r, g, b, a].map(|c| f32::from(c) / 255.0)
+}
+
+/// Le bloc de constantes poussées : rectangle, rectangle de texture,
+/// couleur ou opacité (disposition d'`opale_nuanceur::nuanceurs`).
+#[must_use]
+pub fn push(rect: [f32; 4], uv: [f32; 4], color: [f32; 4]) -> [u8; 48] {
+    let mut block = [0u8; 48];
+    let values = rect.iter().chain(&uv).chain(&color);
+    for (chunk, value) in block.chunks_exact_mut(4).zip(values) {
+        chunk.copy_from_slice(&value.to_le_bytes());
+    }
+    block
+}

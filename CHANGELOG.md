@@ -1,5 +1,59 @@
 # Journal des versions d'Opale
 
+## 0.5.0 — 2026-12-24 · « La scène sur la carte »
+
+Cinquième jalon : la scène et le planificateur composent sur la carte de la
+machine, et l'image est celle de la référence, au pixel.
+
+- **`opale-vulkan`** (nouvelle crate, `no_std` avec `alloc`, sans
+  `unsafe`) : `CarteVulkan`, le trait `Carte` réalisé par des commandes
+  Venus au-dessus d'un `Transport`. Écran gardé d'une image à l'autre,
+  une image par surface, téléversement entier ou par zone, échantillonneur
+  au plus proche, quatre pipelines (fond, `Aplat`, `Couche`, `Couche` d'une
+  couche du système : sans mélange, masque rouge-vert-bleu), budget de
+  mémoire compté comme l'hôte l'annonce, côté maximal de la carte, objets
+  détruits un à un à la fermeture.
+- **Après un échec** : la carte tient l'état de l'hôte d'après ses seules
+  réponses, ne commence rien tant qu'il n'est pas remis en ordre
+  (`abandon`, rejoué d'elle-même), détruit ce qu'une création arrêtée en
+  route a laissé, et ne garde jamais une surface dont les pixels ne sont pas
+  arrivés.
+- **`opale_venus::session`** (constat M5 de la relecture) : la zone de
+  réponse, les délais, les réveils de l'hôte et les identifiants d'objets
+  quittent le banc pour `opale-venus`, sans `std`. Horloge injectée ;
+  chaque attente bornée par l'horloge **et** par les pauses demandées. Le
+  banc n'est plus que le porteur.
+- **Défaut corrigé** (trouvé par un essai écrit avant le code) : devant un
+  anneau plein et un hôte endormi, la session attendait sans le réveiller,
+  jusqu'au délai.
+- **Défaut corrigé** (trouvé par l'hôte d'essai docile) : une image dont la
+  création s'arrêtait en route n'était jamais détruite.
+- **Banc** : `opale-banc composition [scènes]`, `anneau`, `tout` ;
+  `./check.sh --carte` joue tout.
+- **Prouvé sur la carte de la machine** (Intel intégrée, Mesa 26.3.2,
+  virglrenderer 1.3.0) : 300 scènes de 60 pas, les graines de la carte
+  logicielle, 41 747 700 pixels relus, **tolérance 0, écart 0** (constat M1
+  de la relecture) ; sans l'arrondi du nuanceur, la deuxième scène diffère
+  d'un niveau dès son cinquième pas. Anneau plein (cinq tours du tampon),
+  refus de l'hôte et `head` menteur contre le serveur réel.
+- **Constat** : une mémoire de carte projetée par son descripteur n'est pas
+  cohérente d'elle-même sur cette carte (13 à 54 relectures fausses sur
+  300) ; le banc chasse les caches du processeur autour de chaque accès
+  (0 sur 300). À porter sur Silex : écrit dans les demandes à Quartz et à
+  Basalte.
+- **Essais sans carte**, joués par la CI : un hôte d'essai docile (réponses
+  de référence, ordre des commandes jugé comme Vulkan le demande) ; échec du
+  transport à chaque rang d'une image et d'un téléversement ; 21 essais de
+  la session face à un hôte qui lit, tarde, dort, se tait, renonce ou ment.
+- **Honnêteté** : les essais de la session et de la carte ont été écrits
+  avant leur code, mais n'ont été vus rouges que par absence du code, sauf
+  trois (anneau plein sans réveil, image jamais détruite, passe d'ouverture
+  comptée). Ils ont donc été éprouvés par des défauts glissés à la main :
+  33 défauts, 7 survivants, qui ont donné 7 essais de plus ; tous tués
+  ensuite. Contrôle fait une fois, hors de la porte.
+- **Non prouvé** : rien sur Silex ; une seule carte et un seul pilote ; pas
+  d'effet, pas de présentation, pas de cadence.
+
 ## 0.4.1 — 2026-12-24 · « La relecture »
 
 Les suites d'une relecture indépendante de la 0.4.0 (huit constats moyens,

@@ -1,15 +1,24 @@
 //! `opale-banc` : outil de l'hôte qui joue des commandes Venus d'Opale sur
 //! la carte de la machine, à travers le `virgl_test_server` installé.
 //!
-//! `opale-banc triangle [dossier]` : lance un serveur à soi (prise et
-//! journal dans le dossier, `target/opale-banc` par défaut), y ouvre un
-//! contexte Venus, rend un triangle avec les nuanceurs d'Opale, relit
-//! l'image et la compare à une référence calculée.
+//! Chaque commande lance un serveur à soi (prise et journal dans
+//! `target/opale-banc`), y ouvre un contexte Venus, et joue :
 //!
-//! Code de sortie : 0, image identique sur une carte matérielle ; 1, image
+//! - `triangle` : un triangle avec les nuanceurs d'Opale, relu et comparé à
+//!   une référence calculée ;
+//! - `composition [scènes]` : les scènes au hasard d'`opale-essai`,
+//!   composées par la carte (`opale-vulkan`), relues après chaque pas et
+//!   comparées à la composition de référence ;
+//! - `anneau` : l'anneau plein, l'hôte qui refuse, et un `head` menteur,
+//!   contre le serveur réel ;
+//! - `tout` : les trois.
+//!
+//! Code de sortie : 0, tout est conforme sur une carte matérielle ; 1, image
 //! différente ou rendu logiciel ; 2, le serveur ou la carte ont refusé (le
 //! diagnostic est écrit, rien n'est contourné).
 
+mod anneau;
+mod composition;
 mod serveur;
 mod sys;
 mod triangle;
@@ -30,45 +39,60 @@ fn write_ppm(path: &Path, pixels: &[u32]) -> std::io::Result<()> {
     std::fs::write(path, bytes)
 }
 
-/// Tout le banc ; rend le code de sortie, ou le refus.
-fn run(dir: &Path) -> vtest::Result<ExitCode> {
+/// Scènes jouées sur la carte par défaut : autant que sur la carte
+/// logicielle.
+const SCENES: u64 = 300;
+
+/// Lance un serveur et y ouvre une session Venus ; dit ce que le serveur
+/// annonce si `tell`.
+fn open(dir: &Path, buffer: u32, tell: bool) -> vtest::Result<(serveur::Serveur, venus::Session)> {
     let mut serveur = serveur::Serveur::start(dir)?;
-    let outcome = play(&mut serveur, dir);
-    // Un refus se lit avec ce que le serveur en a dit.
-    outcome.map_err(|e| {
-        let state = if serveur.alive() {
-            "le serveur tourne encore"
-        } else {
-            "le serveur s'est arrêté"
-        };
-        format!("{e}\n  {state} ; {}", serveur.log_tail())
-    })
+    let session = (|| {
+        let mut vtest = vtest::Vtest::new(serveur.connect()?)?;
+        vtest.create_renderer("opale-banc")?;
+        vtest.negotiate()?;
+        let timelines = vtest
+            .param(vtest::PARAM_MAX_TIMELINE_COUNT)?
+            .filter(|n| *n >= 2)
+            .ok_or("le serveur n'a pas de lignes de temps : Venus n'y est pas servi")?;
+        let raw = vtest
+            .capset(CAPSET_ID, 0)?
+            .ok_or("le serveur n'a pas le jeu de capacités de Venus (construit sans Venus ?)")?;
+        let capset =
+            Capset::parse(&raw).map_err(|e| format!("jeu de capacités de Venus refusé : {e:?}"))?;
+        if tell {
+            println!(
+                "  serveur : vtest version {}, {timelines} lignes de temps ; Venus : format de fil {}, protocole {}, registre Vulkan 1.{}.{}",
+                vtest::PROTOCOL_VERSION,
+                capset.wire_format_version,
+                capset.venus_protocol_version,
+                capset.vk_xml_version >> 12 & 0x3FF,
+                capset.vk_xml_version & 0xFFF,
+            );
+        }
+        vtest.context_init(CAPSET_ID)?;
+        venus::Session::open_with(vtest, buffer)
+    })();
+    match session {
+        Ok(session) => Ok((serveur, session)),
+        Err(e) => Err(diagnose(&mut serveur, e)),
+    }
 }
 
-fn play(serveur: &mut serveur::Serveur, dir: &Path) -> vtest::Result<ExitCode> {
-    let mut vtest = vtest::Vtest::new(serveur.connect()?)?;
-    vtest.create_renderer("opale-banc")?;
-    vtest.negotiate()?;
-    let timelines = vtest
-        .param(vtest::PARAM_MAX_TIMELINE_COUNT)?
-        .filter(|n| *n >= 2)
-        .ok_or("le serveur n'a pas de lignes de temps : Venus n'y est pas servi")?;
-    let raw = vtest
-        .capset(CAPSET_ID, 0)?
-        .ok_or("le serveur n'a pas le jeu de capacités de Venus (construit sans Venus ?)")?;
-    let capset =
-        Capset::parse(&raw).map_err(|e| format!("jeu de capacités de Venus refusé : {e:?}"))?;
-    println!(
-        "  serveur : vtest version {}, {timelines} lignes de temps ; Venus : format de fil {}, protocole {}, registre Vulkan 1.{}.{}",
-        vtest::PROTOCOL_VERSION,
-        capset.wire_format_version,
-        capset.venus_protocol_version,
-        capset.vk_xml_version >> 12 & 0x3FF,
-        capset.vk_xml_version & 0xFFF,
-    );
-    vtest.context_init(CAPSET_ID)?;
-    let mut session = venus::Session::open(vtest)?;
-    let rendu = triangle::render(&mut session)?;
+/// Un refus se lit avec ce que le serveur en a dit.
+fn diagnose(serveur: &mut serveur::Serveur, refusal: String) -> String {
+    let state = if serveur.alive() {
+        "le serveur tourne encore"
+    } else {
+        "le serveur s'est arrêté"
+    };
+    format!("{refusal}\n  {state} ; {}", serveur.log_tail())
+}
+
+fn triangle(dir: &Path) -> vtest::Result<bool> {
+    println!("opale-banc triangle");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, true)?;
+    let rendu = triangle::render(&mut session).map_err(|e| diagnose(&mut serveur, e))?;
     let hardware = triangle::is_hardware(rendu.sorte);
     println!(
         "  carte : « {} » ({}), Vulkan {}.{} de l'hôte",
@@ -112,29 +136,122 @@ fn play(serveur: &mut serveur::Serveur, dir: &Path) -> vtest::Result<ExitCode> {
             rendu.pixels.get(*first).copied().unwrap_or(0),
             reference[*first]
         );
-        return Ok(ExitCode::from(1));
+        return Ok(false);
     }
     if !hardware {
         println!("NON PROUVÉ : l'image est identique, mais l'hôte a rendu sans carte matérielle.");
-        return Ok(ExitCode::from(1));
+        return Ok(false);
     }
     println!("RÉUSSI : le triangle rendu par la carte est identique au pixel à la référence.");
-    Ok(ExitCode::SUCCESS)
+    Ok(true)
+}
+
+fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
+    println!("opale-banc composition");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    let start = std::time::Instant::now();
+    let total = match composition::run(&mut session, scenes, 0) {
+        Ok(total) => total,
+        Err(e) if e.contains("pixel (") => {
+            println!("ÉCHEC : {e}");
+            return Ok(false);
+        }
+        Err(e) => {
+            let detail = session
+                .last_error
+                .take()
+                .map(|d| format!(" ; {}", venus::session_error("transport", d)))
+                .unwrap_or_default();
+            return Err(diagnose(&mut serveur, format!("{e}{detail}")));
+        }
+    };
+    println!(
+        "  carte : « {} » ({})",
+        total.carte,
+        if total.hardware {
+            "matérielle"
+        } else {
+            "PAS une carte matérielle"
+        }
+    );
+    println!(
+        "  {} scènes de {} pas (les graines de la carte logicielle), dont {} pas sans rien à rendre ; {} commandes Venus, {} réveils de l'hôte, en {:.1} s",
+        total.scenes,
+        composition::STEPS,
+        total.idle,
+        session.commands(),
+        session.venus.notified(),
+        start.elapsed().as_secs_f64()
+    );
+    println!(
+        "  {} pixels relus et comparés à la composition de référence ; plus grand écart d'un canal : {}",
+        total.compared, total.worst
+    );
+    if !total.hardware {
+        println!("NON PROUVÉ : l'hôte a rendu sans carte matérielle.");
+        return Ok(false);
+    }
+    println!(
+        "RÉUSSI : la composition sans effet par la carte est identique au pixel à la référence."
+    );
+    Ok(true)
+}
+
+fn anneau(dir: &Path) -> vtest::Result<bool> {
+    println!("opale-banc anneau");
+    let (mut serveur, mut session) = open(dir, anneau::SMALL, false)?;
+    let seen = anneau::plein(&mut session).map_err(|e| diagnose(&mut serveur, e))?;
+    println!(
+        "  plein : anneau de {} octets rempli {} fois pendant le sommeil de l'hôte, puis une commande de plus à chaque fois : la session a trouvé l'anneau plein ({} attentes), réveillé l'hôte et continué ({} commandes, {} octets : les positions ont fait {} fois le tour) ; elle répond encore",
+        anneau::SMALL,
+        seen.busy,
+        seen.waited,
+        seen.commands,
+        seen.bytes,
+        seen.bytes / u64::from(anneau::SMALL)
+    );
+    drop((session, serveur));
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    anneau::refus(&mut session).map_err(|e| diagnose(&mut serveur, e))?;
+    println!(
+        "  refus : une commande sur des objets inconnus met l'anneau en état FATAL ; le client le dit et n'écrit plus rien"
+    );
+    drop((session, serveur));
+    for beyond in [true, false] {
+        let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+        anneau::menteur(&mut session, beyond).map_err(|e| diagnose(&mut serveur, e))?;
+        println!(
+            "  menteur : head {} (écrit par le banc dans la mémoire partagée avec le serveur, qui dormait) : refusé pour de bon, rien n'est écrit",
+            if beyond {
+                "au-delà de tail"
+            } else {
+                "qui recule"
+            }
+        );
+    }
+    println!("RÉUSSI : anneau plein, refus de l'hôte et head menteur, contre le serveur réel.");
+    Ok(true)
 }
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("triangle") {
-        eprintln!("usage : opale-banc triangle [dossier]");
-        return ExitCode::from(2);
-    }
-    let dir = args
-        .next()
-        .map_or_else(|| PathBuf::from("target/opale-banc"), PathBuf::from);
-    let dir = std::path::absolute(&dir).unwrap_or(dir);
-    println!("opale-banc triangle");
-    match run(&dir) {
-        Ok(code) => code,
+    let command = args.next().unwrap_or_default();
+    let dir = std::path::absolute("target/opale-banc")
+        .unwrap_or_else(|_| PathBuf::from("target/opale-banc"));
+    let scenes = args.next().and_then(|n| n.parse().ok()).unwrap_or(SCENES);
+    let outcome = match command.as_str() {
+        "triangle" => triangle(&dir),
+        "composition" => composition(&dir, scenes),
+        "anneau" => anneau(&dir),
+        "tout" => (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)?))(),
+        _ => {
+            eprintln!("usage : opale-banc triangle | composition [scènes] | anneau | tout");
+            return ExitCode::from(2);
+        }
+    };
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
         Err(refusal) => {
             println!("REFUSÉ : {refusal}");
             ExitCode::from(2)

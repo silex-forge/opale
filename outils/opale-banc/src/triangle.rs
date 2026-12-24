@@ -642,7 +642,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
     )?;
     let size = usize::try_from(needs.size).map_err(|e| e.to_string())?;
     let mut readback =
-        Mapping::new(&fd, size).map_err(|e| format!("mémoire de relecture : {e}"))?;
+        Mapping::card(&fd, size).map_err(|e| format!("mémoire de relecture : {e}"))?;
     // Un motif que ni le fond ni le triangle ne peuvent donner : si la carte
     // n'écrit rien, l'image relue ne peut pas passer pour bonne.
     readback
@@ -809,7 +809,7 @@ pub fn render(s: &mut Session) -> Result<Rendu> {
         sorte,
         version,
         pixels,
-        commandes: s.commands,
+        commandes: s.commands(),
     })
 }
 

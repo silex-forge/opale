@@ -18,6 +18,10 @@ missing_docs = "deny"
 
 [dependencies]
 libc = "0.2"
+opale-essai = { path = "../opale-essai" }
 opale-nuanceur.workspace = true
 opale-venus.workspace = true
+opale-rendu.workspace = true
+opale-scene.workspace = true
 opale-vk.workspace = true
+opale-vulkan.workspace = true
