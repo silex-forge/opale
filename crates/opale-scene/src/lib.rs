@@ -569,9 +569,6 @@ impl Scene {
         {
             return Err(SceneError::NotPremultiplied);
         }
-        if layer.id.is_system() != layer.system {
-            return Err(SceneError::ForeignLayer);
-        }
         if let Content::Surface(id) = layer.content
             && id.is_system() != layer.system
         {
@@ -614,6 +611,11 @@ impl Scene {
     /// Pose une couche devant les autres couches de sa sorte ; une couche
     /// d'application reste derrière toutes celles du système.
     pub fn push(&mut self, layer: Layer) -> Result<(), SceneError> {
+        // Jugé à la pose seulement : aucun changement ne touche ensuite à
+        // l'identifiant ni à la marque d'une couche.
+        if layer.id.is_system() != layer.system {
+            return Err(SceneError::ForeignLayer);
+        }
         Self::check(&layer)?;
         // Une part des couches n'est qu'au système.
         let apps = self.layers.iter().filter(|l| !l.system).count();
@@ -625,10 +627,14 @@ impl Scene {
         if self.layers.iter().any(|l| l.id == layer.id) {
             return Err(SceneError::DuplicateLayer);
         }
-        // Une couche neuve se place devant celles de sa sorte : un verre
-        // neuf est le dernier des verres, il ne change le flou d'aucun autre.
+        // Une couche neuve peut changer le flou des autres : un aplat
+        // opaque qui cache un verre le sort du compte, et le verre suivant
+        // (du même client, ou le neuvième) prend sa part. Celui-là est à
+        // refaire, même si la couche neuve ne le touche pas.
+        let frosted = self.frosted();
         self.place(layer);
         self.mark(layer.rect);
+        self.refrost(&frosted);
         Ok(())
     }
 

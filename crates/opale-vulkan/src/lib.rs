@@ -50,7 +50,7 @@ pub enum TransportError {
 /// # Délais : ce que le porteur doit tenir
 ///
 /// La carte borne chaque **opération** ([`OPERATION_DEADLINE_MICROS`],
-/// [`OPEN_DEADLINE_MICROS`]) en lisant [`Transport::now`] après chaque
+/// [`OPEN_DEADLINE_MICROS`]) en lisant [`Transport::now`] autour de chaque
 /// échange ; elle ne peut pas interrompre un échange en cours. Le porteur
 /// doit donc borner lui-même [`Transport::run`], [`Transport::call`] et
 /// [`Transport::map`] par un délai, et rendre [`TransportError::Timeout`]
@@ -79,9 +79,11 @@ pub trait Transport {
     fn wait(&mut self, micros: u32);
 
     /// L'horloge du transport, en microsecondes depuis un instant
-    /// quelconque. Elle borne les attentes de la carte ; une horloge figée
-    /// ou qui recule ne les rend pas infinies (les pauses sont comptées
-    /// aussi).
+    /// quelconque. La carte la lit avant et après chaque échange pour
+    /// compter le temps passé à attendre l'hôte ; une horloge figée ou qui
+    /// recule ne rend pas les attentes infinies (les pauses sont comptées
+    /// aussi), mais ne mesure plus les échanges : le délai du porteur reste
+    /// alors la seule borne de chacun.
     fn now(&mut self) -> u64;
 }
 
@@ -151,8 +153,13 @@ const REPLY_MAX: usize = 4096;
 /// Échéance d'une **opération entière**, en microsecondes, à l'horloge du
 /// transport : une image (de sa première passe à la barrière levée), un
 /// téléversement, une mise à jour, une relecture, une remise en ordre.
-/// Jugée après chaque échange ; au-delà, la carte est perdue. Au pire une
-/// opération dure donc cette échéance plus l'échange en cours, que le
+///
+/// C'est le **temps passé à attendre l'hôte** qui est compté : la durée
+/// de chaque échange, plus les pauses de l'attente de la barrière. Le
+/// temps que l'appelant laisse filer entre deux appels (une image ouverte
+/// et reprise plus tard) n'est pas à la charge de l'hôte. Jugée après
+/// chaque échange ; au-delà, la carte est perdue. Au pire l'hôte retient
+/// donc une opération cette échéance plus l'échange en cours, que le
 /// porteur borne ([`Transport`]).
 pub const OPERATION_DEADLINE_MICROS: u64 = 2_000_000;
 /// Échéance de l'ouverture entière, à l'horloge du transport.
@@ -173,8 +180,11 @@ struct Lien<T: Transport> {
     /// Une commande est restée sans réponse lisible : ce que l'hôte a
     /// exécuté n'est plus connu. Plus rien ne part.
     lost: bool,
-    /// L'échéance de l'opération en cours, à l'horloge du transport.
-    until: Option<u64>,
+    /// Le temps que l'hôte a déjà pris à l'opération en cours, en
+    /// microsecondes ; `None` hors de toute opération.
+    spent: Option<u64>,
+    /// Ce que l'opération en cours peut prendre en tout.
+    budget: u64,
 }
 
 type Encode<'f> = &'f dyn Fn(&mut Encoder<'_>, u32) -> Result<(), EncodeError>;
@@ -194,6 +204,7 @@ impl<T: Transport> Lien<T> {
     fn run(&mut self, what: &'static str, command: Encode<'_>) -> Result<(), Erreur> {
         self.alive(what)?;
         let bytes = Self::encode(what, 0, command)?;
+        let before = self.transport.now();
         if let Err(e) = self.transport.run(&bytes) {
             self.lost = true;
             return Err(Erreur {
@@ -201,33 +212,34 @@ impl<T: Transport> Lien<T> {
                 cause: Cause::Transport(e),
             });
         }
-        self.on_time(what)
+        let after = self.transport.now();
+        self.charge(what, after.saturating_sub(before))
     }
 
     /// Ouvre l'échéance d'une opération, s'il n'y en a pas déjà une en
-    /// cours ; dit si c'est cet appel qui l'a ouverte.
-    fn start(&mut self) -> bool {
-        if self.until.is_some() {
-            return false;
+    /// cours.
+    fn start(&mut self) {
+        if self.spent.is_none() {
+            self.spent = Some(0);
+            self.budget = OPERATION_DEADLINE_MICROS;
         }
-        let now = self.transport.now();
-        self.until = Some(now.saturating_add(OPERATION_DEADLINE_MICROS));
-        true
     }
 
     /// L'opération est finie : plus d'échéance.
     fn stop(&mut self) {
-        self.until = None;
+        self.spent = None;
     }
 
-    /// Après chaque échange : l'opération tient-elle encore dans son
-    /// échéance ? Sinon l'hôte est trop lent pour qu'on sache où il en
-    /// est à temps : la carte est perdue.
-    fn on_time(&mut self, what: &'static str) -> Result<(), Erreur> {
-        let Some(until) = self.until else {
+    /// Met à la charge de l'opération en cours ce temps passé à attendre
+    /// l'hôte. Au-delà de l'échéance, l'hôte est trop lent pour qu'on sache
+    /// où il en est à temps : la carte est perdue.
+    fn charge(&mut self, what: &'static str, micros: u64) -> Result<(), Erreur> {
+        let Some(spent) = self.spent else {
             return Ok(());
         };
-        if self.transport.now() > until {
+        let spent = spent.saturating_add(micros);
+        self.spent = Some(spent);
+        if spent > self.budget {
             self.lost = true;
             return Err(Erreur {
                 what,
@@ -260,6 +272,7 @@ impl<T: Transport> Lien<T> {
         let mut answer = vec![0u8; REPLY_MAX];
         // Sans réponse dans le délai, ou avec une réponse illisible, on ne
         // sait pas ce que l'hôte a exécuté : la carte est perdue.
+        let before = self.transport.now();
         if let Err(e) = self.transport.call(&bytes, &mut answer) {
             self.lost = true;
             return Err(Erreur {
@@ -267,7 +280,8 @@ impl<T: Transport> Lien<T> {
                 cause: Cause::Transport(e),
             });
         }
-        self.on_time(what)?;
+        let after = self.transport.now();
+        self.charge(what, after.saturating_sub(before))?;
         reply(&mut Decoder::new(&answer)).map_err(|e| {
             self.lost = true;
             Erreur {
@@ -715,11 +729,10 @@ impl<T: Transport> CarteVulkan<T> {
         let mut lien = Lien {
             transport,
             lost: false,
-            until: None,
+            // L'ouverture entière a son échéance.
+            spent: Some(0),
+            budget: OPEN_DEADLINE_MICROS,
         };
-        // L'ouverture entière a son échéance.
-        let opened = lien.transport.now();
-        lien.until = Some(opened.saturating_add(OPEN_DEADLINE_MICROS));
 
         // --- Instance et carte.
         let mut version = 0u32;
@@ -1634,12 +1647,11 @@ impl<T: Transport> CarteVulkan<T> {
     /// Attend la carte, bornée, puis remet la barrière.
     fn finish(&mut self) -> Result<(), Erreur> {
         let (device, fence) = (self.device, self.fence);
-        // L'attente est dans l'échéance de l'opération, jugée après chaque
-        // lecture de la barrière (`Lien::on_time`) ; les pauses sont
-        // comptées aussi, pour qu'une horloge figée ou qui recule ne rende
-        // pas l'attente sans fin.
+        // L'attente est dans l'échéance de l'opération : chaque lecture de
+        // la barrière et chaque pause y sont comptées (`Lien::charge`), pour
+        // qu'une horloge figée ou qui recule ne rende pas l'attente sans
+        // fin.
         self.lien.start();
-        let mut paused = 0u64;
         loop {
             let status = self.lien.call(
                 "vkGetFenceStatus",
@@ -1651,17 +1663,13 @@ impl<T: Transport> CarteVulkan<T> {
                 VK_NOT_READY => {}
                 other => return Err(self.lien.refused("vkGetFenceStatus", other)),
             }
-            if paused >= OPERATION_DEADLINE_MICROS {
-                // Le travail soumis tourne peut-être encore : la carte est
-                // perdue, rien ne sera réenregistré ni détruit.
-                self.lien.lost = true;
-                return Err(Erreur {
-                    what: "attente de la carte",
-                    cause: Cause::Transport(TransportError::Timeout),
-                });
-            }
+            // Une pause est du temps passé à attendre l'hôte, que l'horloge
+            // avance ou non. Échéance dépassée : le travail soumis tourne
+            // peut-être encore, la carte est perdue, rien ne sera
+            // réenregistré ni détruit.
             self.lien.transport.wait(FENCE_WAIT_MICROS);
-            paused = paused.saturating_add(u64::from(FENCE_WAIT_MICROS));
+            self.lien
+                .charge("attente de la carte", u64::from(FENCE_WAIT_MICROS))?;
         }
         self.lien.done(
             "vkResetFences",

@@ -1261,14 +1261,39 @@ fn a_slow_host_cannot_stretch_forgetting_nor_tidying() {
     // ne lui laisse pas qu'un reste.
     let mut host = Docile::new();
     let mut carte = open(&mut host);
-    let frame = scene.frame();
-    let pass = &frame.passes[0];
-    carte.begin(pass.clip, pass.clear).unwrap();
-    carte.transport().clock += 1_950_000;
-    carte.transport().tick = 100_000;
+    late_begin(&mut carte, &scene);
+    carte.transport().tick = 150_000;
     carte.abandon();
     assert!(!carte.lost());
+    carte.transport().tick = 1_000;
     render(&mut carte, &scene.frame()).unwrap();
+}
+
+/// Ouvre une image dont le début prend à l'hôte presque toute l'échéance
+/// (1,9 s sur 2).
+fn late_begin(carte: &mut CarteVulkan<&mut Docile>, scene: &Scene) {
+    let frame = scene.frame();
+    let pass = &frame.passes[0];
+    // Combien d'échanges coûte un début d'image ?
+    carte.transport().tick = 1;
+    let start = carte.transport().clock;
+    carte.begin(pass.clip, pass.clear).unwrap();
+    let exchanges = carte.transport().clock - start;
+    carte.abandon();
+    carte.transport().tick = 1_900_000 / exchanges;
+    carte.begin(pass.clip, pass.clear).unwrap();
+}
+
+#[test]
+fn closing_with_a_frame_left_open_has_its_own_deadline() {
+    // Une image ouverte qui a déjà pris presque toute son échéance : la
+    // fermeture ne reçoit pas qu'un reste.
+    let scene = scene();
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    late_begin(&mut carte, &scene);
+    carte.transport().tick = 20_000;
+    carte.close().unwrap();
 }
 
 #[test]
@@ -1426,4 +1451,33 @@ fn lid_of(client: u32, n: u32) -> LayerId {
 #[allow(dead_code)]
 fn lid(n: u32) -> LayerId {
     lid_of(0, n)
+}
+
+#[test]
+fn the_time_of_the_caller_is_not_charged_to_the_host() {
+    // L'échéance d'une opération compte le temps passé à attendre l'hôte,
+    // pas celui que l'appelant laisse filer entre deux appels : une image
+    // ouverte, laissée là, puis reprise bien plus tard face à un hôte
+    // rapide, ne perd pas la carte.
+    let scene = scene();
+    let frame = scene.frame();
+    let pass = &frame.passes[0];
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.transport().tick = 1_000;
+    carte.begin(pass.clip, pass.clear).unwrap();
+    carte.end().unwrap();
+    // L'appelant s'attarde : sans `present`, puis une autre passe.
+    carte.transport().clock += 5_000_000;
+    carte.begin(pass.clip, pass.clear).unwrap();
+    carte.end().unwrap();
+    carte.transport().clock += 5_000_000;
+    carte.present().unwrap();
+    assert!(!carte.lost());
+    // De même entre une image abandonnée tard et la suivante.
+    carte.begin(pass.clip, pass.clear).unwrap();
+    carte.transport().clock += 5_000_000;
+    carte.abandon();
+    assert!(!carte.lost());
+    render(&mut carte, &scene.frame()).unwrap();
 }

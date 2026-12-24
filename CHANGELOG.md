@@ -1,5 +1,34 @@
 # Journal des versions d'Opale
 
+## 0.7.3 — 2026-12-24 · « Le verre qui hérite »
+
+Suite de la relecture de `e3e60e7..e0e009f` (N1 à N4 et M3 fermés ; un
+constat moyen introduit par la 0.7.2, quatre mineurs) : tout est traité.
+Rupture d'interface : `Registre` n'est plus `Clone`.
+
+- **R1, flou hérité sans dégât** (régression de la 0.7.2) : poser un aplat
+  opaque sur un verre le sort du compte des flous ; le verre qui prend sa
+  part (le suivant du même client, ou le neuvième) est désormais refait —
+  `Scene::push` relève les verres floutés avant de placer la couche, puis
+  abîme ceux qui changent. Les autres appels qui changent l'ordre,
+  l'opacité, la zone, le contenu ou le matériau d'une couche, et la bande
+  de confiance, le faisaient déjà (revus un à un). La campagne au hasard
+  pose maintenant des aplats opaques sur les verres et concentre les verres
+  sur deux clients : elle voit ce défaut à elle seule.
+- **Échéance d'image** : seul le temps passé à attendre l'hôte est compté
+  (durée de chaque échange, pauses de la barrière) ; une image fermée sans
+  être remise, puis reprise plus tard, ne perd plus la carte.
+- **Part de flou par `ClientId`** : limite écrite (quatre identités
+  prennent les huit flous ; au service de borner les identités par
+  application, OJ-9).
+- **« Seule fabrique »** : texte corrigé — un identifiant d'application ne
+  sort que d'un registre, mais rien n'empêche un second registre ; le
+  service n'en tient qu'un, il n'est plus clonable.
+- **Essais** : fermeture avec une image ouverte ; `ForeignLayer` jugé à la
+  pose seulement (la branche inatteignable d'`update` est retirée).
+- Essais vus rouges avant les correctifs de R1 et de l'échéance ; mutants
+  des gardes touchées tous tués.
+
 ## 0.7.2 — 2026-12-24 · « La seule fabrique »
 
 Suite de la seconde relecture indépendante (`e3e60e7` : 4 constats moyens,

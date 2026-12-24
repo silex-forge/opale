@@ -5,16 +5,27 @@
 //! Un numéro qu'il n'a pas ouvert ne désigne rien — ni l'objet d'un autre
 //! client, ni un objet du système, quelle que soit la valeur qu'il envoie.
 //!
-//! Ce n'est pas une convention : **le registre est la seule fabrique** des
-//! identifiants d'application. `SurfaceId` et `LayerId` n'ont pas de
-//! constructeur public hors de leur moitié du système ; une scène ou une
-//! carte ne peut donc recevoir un identifiant d'application qui ne sorte
-//! pas d'un registre, et le service n'a aucun moyen de passer tel quel le
-//! nombre d'un message. Les identifiants ne sont jamais dans la moitié du
-//! système et ne resservent pas : une couche restée sur un identifiant
-//! fermé ne montrera pas la surface suivante. Un identifiant de couche
-//! porte son client ([`LayerId::owner`]) : la scène peut borner ce qu'un
-//! client lui coûte.
+//! **Un identifiant d'application ne sort que d'un registre.** `SurfaceId`
+//! et `LayerId` n'ont pas de constructeur public hors de leur moitié du
+//! système ; une scène ou une carte ne peut donc recevoir un identifiant
+//! d'application qui ne sorte pas d'un registre, et le service n'a aucun
+//! moyen de passer tel quel le nombre d'un message. Les identifiants ne
+//! sont jamais dans la moitié du système et ne resservent pas : une couche
+//! restée sur un identifiant fermé ne montrera pas la surface suivante. Un
+//! identifiant de couche porte son client ([`LayerId::owner`]) : la scène
+//! peut borner ce qu'un client lui coûte.
+//!
+//! Ce que cela ne garantit pas, et qui revient au service :
+//!
+//! - **un seul registre.** [`Registre::new`] est public et rien ne lie un
+//!   identifiant au registre qui l'a délivré : un second registre refait
+//!   les mêmes identifiants. Le registre n'est pas clonable, mais c'est au
+//!   service de n'en créer qu'un ;
+//! - **un [`ClientId`] par application**, donné d'après le point d'appel,
+//!   pas par connexion : les parts par client valent par identité ;
+//! - **les rangs du système pris d'une seule façon** :
+//!   [`LayerId::system`] et [`SurfaceId::system`], publics, peuvent heurter
+//!   un rang rendu par [`Registre::system_layer`] ou [`Registre::system`].
 //!
 //! Le registre ne parle ni à la carte ni à la scène : le service téléverse,
 //! oublie, pose et retire d'après ce qu'il rend.
@@ -66,7 +77,7 @@ pub struct Depart {
 }
 
 /// Une table (client, numéro du client) → identifiant, bornée.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Table<I> {
     owned: BTreeMap<(ClientId, u32), I>,
     total: usize,
@@ -138,8 +149,10 @@ impl<I: Copy> Table<I> {
     }
 }
 
-/// Le registre des surfaces et des couches.
-#[derive(Debug, Clone)]
+/// Le registre des surfaces et des couches. Un service n'en tient qu'un :
+/// il n'est pas clonable, et un second registre referait les mêmes
+/// identifiants.
+#[derive(Debug)]
 pub struct Registre {
     surfaces: Table<SurfaceId>,
     layers: Table<LayerId>,

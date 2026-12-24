@@ -742,3 +742,65 @@ fn layers_are_translated_owned_and_bounded_like_surfaces() {
     assert_eq!(registre.layers_held(a), 0);
     registre.open_layer(c, 0).unwrap();
 }
+
+/// Les rectangles floutés de l'image demandée.
+fn blurs(scene: &Scene) -> Vec<Rect> {
+    scene
+        .frame()
+        .passes
+        .iter()
+        .flat_map(|p| &p.draws)
+        .filter(|d| d.source == Source::Blur)
+        .map(|d| d.dst)
+        .collect()
+}
+
+#[test]
+fn a_layer_laid_over_a_glass_redraws_the_glass_that_takes_its_blur() {
+    // Trois verres d'un client : les deux premiers sont floutés. Un aplat
+    // opaque posé sur le premier le cache ; le troisième prend sa part, et
+    // doit être refait — sinon il reste net à l'écran.
+    let rects = [
+        Rect::new(0, 8, 8, 8),
+        Rect::new(16, 8, 8, 8),
+        Rect::new(32, 8, 8, 8),
+    ];
+    let mut scene = Scene::new(W, H, 0xFF00_0000);
+    for (n, rect) in rects.iter().enumerate() {
+        scene.push(glass_of(1, n as u32, *rect)).unwrap();
+    }
+    settle(&mut scene);
+    assert!(!scene.is_frosted(lid_of(1, 2)));
+    scene
+        .push(Layer {
+            id: lid_of(2, 0),
+            ..layer(0, rects[0], Content::Fill(0xFF20_2020), false)
+        })
+        .unwrap();
+    assert!(scene.is_frosted(lid_of(1, 2)) && !scene.is_frosted(lid_of(1, 0)));
+    assert!(blurs(&scene).contains(&rects[2]), "{:?}", blurs(&scene));
+    // De même pour le neuvième verre, d'un autre client, quand un des huit
+    // est caché.
+    let mut scene = Scene::new(W, H, 0xFF00_0000);
+    for client in 0..=MAX_BLURS as u32 {
+        scene
+            .push(glass_of(
+                10 + client,
+                0,
+                Rect::new(6 * client as i32, 8, 4, 8),
+            ))
+            .unwrap();
+    }
+    settle(&mut scene);
+    let ninth = Rect::new(6 * MAX_BLURS as i32, 8, 4, 8);
+    assert!(!scene.is_frosted(lid_of(10 + MAX_BLURS as u32, 0)));
+    scene
+        .push(layer(
+            900,
+            Rect::new(0, 8, 4, 8),
+            Content::Fill(0xFF20_2020),
+            true,
+        ))
+        .unwrap();
+    assert!(blurs(&scene).contains(&ninth), "{:?}", blurs(&scene));
+}

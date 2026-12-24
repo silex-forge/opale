@@ -282,7 +282,11 @@ impl Campagne {
                 // de six clients, et ses identifiants viennent du
                 // registre.
                 let system = self.rng.below(6) == 0;
-                let client = ClientId(self.rng.below(6) as u32);
+                // Une couche d'application sur cinq est un verre dépoli ;
+                // les verres sont à deux clients seulement, pour que leur
+                // part de flou soit souvent dépassée.
+                let glass = !system && self.rng.below(5) == 0;
+                let client = ClientId(self.rng.below(if glass { 2 } else { 6 }) as u32);
                 let registre_error = |e| format!("le registre refuse : {e:?}");
                 let id = if system {
                     LayerId::system(self.next)
@@ -316,19 +320,43 @@ impl Campagne {
                     self.rng.below(256) as u8
                 };
                 let rect = rect(&mut self.rng, self.scene.screen());
-                // Une couche d'application sur cinq est un verre dépoli.
-                let material = if !system && self.rng.below(5) == 0 {
+                let material = if glass {
                     Material::Blur
                 } else {
                     Material::None
                 };
-                let layer = Layer {
-                    id,
-                    rect,
-                    content,
-                    opacity,
-                    system,
-                    material,
+                // Une fois sur six, s'il y a un verre : la couche neuve est
+                // un aplat opaque posé exactement sur lui. Le verre caché
+                // sort du compte des flous, un autre peut prendre sa part.
+                let glasses: Vec<Rect> = self
+                    .scene
+                    .layers()
+                    .iter()
+                    .filter(|l| l.material == Material::Blur)
+                    .map(|l| l.rect)
+                    .collect();
+                let cover = if !glasses.is_empty() && self.rng.below(6) == 0 {
+                    Some(glasses[self.rng.below(glasses.len() as u64) as usize])
+                } else {
+                    None
+                };
+                let layer = match cover {
+                    Some(rect) => Layer {
+                        id,
+                        rect,
+                        content: Content::Fill(colour(&mut self.rng) | 0xFF00_0000),
+                        opacity: 255,
+                        system,
+                        material: Material::None,
+                    },
+                    None => Layer {
+                        id,
+                        rect,
+                        content,
+                        opacity,
+                        system,
+                        material,
+                    },
                 };
                 // Une fois sur huit, d'abord la même couche avec la marque
                 // inverse de son identifiant : toujours refusée.

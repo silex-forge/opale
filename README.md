@@ -13,9 +13,9 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.7.2** — sept jalons, puis les suites de deux relectures
-indépendantes (sections « Relecture de la 0.7.0 » et « Relecture de la
-0.7.1 ») : synchronisation et compatibilité des passes d'après la
+**État : 0.7.3** — sept jalons, puis les suites de trois relectures
+indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
+« de la 0.7.2 ») : synchronisation et compatibilité des passes d'après la
 spécification, carte perdue après une commande sans réponse, échéance par
 opération entière, part réservée au système, bande de confiance, registre
 seule fabrique des identifiants de surface et de couche. Le dernier jalon
@@ -300,12 +300,20 @@ saturée : l'invite du système se téléverse et se tire encore.
   pour les surfaces et pour les couches ; un client qui part rend tout
   (`Depart`). Les deux moitiés s'épuisent (`Exhausted`) plutôt que de
   rendre deux fois un identifiant.
-  **Ce n'est pas une convention à respecter : le registre est la seule
-  fabrique.** `SurfaceId` et `LayerId` n'ont aucun constructeur public pour
-  la moitié des applications (seulement `::system(rang)`) ; une `Scene` ou
-  une `Carte` ne peut donc pas recevoir un identifiant d'application qui ne
-  sorte pas d'un registre, et le futur service `opaled` n'a aucun moyen d'y
-  passer tel quel le nombre d'un message. Les essais, la campagne au hasard
+  **Un identifiant d'application ne sort que d'un registre.** `SurfaceId`
+  et `LayerId` n'ont aucun constructeur public pour la moitié des
+  applications (seulement `::system(rang)`) ; une `Scene` ou une `Carte` ne
+  peut donc pas recevoir un identifiant d'application qui ne sorte pas d'un
+  registre, et le futur service `opaled` n'a aucun moyen d'y passer tel
+  quel le nombre d'un message. Ce que cela ne garantit **pas** : qu'il n'y
+  ait qu'un registre. `Registre::new` est public et `ClientId` se construit
+  librement : un second registre refabrique les mêmes identifiants (les
+  aides des essais s'en servent), et rien ne lie un identifiant au registre
+  qui l'a délivré. De même `LayerId::system(rang)` et
+  `SurfaceId::system(rang)`, publics, peuvent heurter un rang rendu par
+  `system_layer` ou `system`. Aucune application n'atteint ce code : c'est
+  celui du service, qui doit tenir **un seul registre** (il n'est pas
+  clonable) et prendre les rangs du système d'une seule façon. Les essais, la campagne au hasard
   et le banc passent par un registre, faute d'autre chemin. Une couche
   porte son client (`LayerId::owner`), et la scène refuse une couche dont
   la marque « du système » contredit l'identifiant
@@ -336,7 +344,13 @@ vers l'avant ; les autres sont tirés sans flou. Une application qui pose
 tous les verres qu'elle peut ne prive plus les autres. Un verre qu'une
 couche devant lui recouvre en entier d'un aplat opaque ne compte pas
 (limite : caché par plusieurs couches réunies, il compte encore — leur
-union n'est pas calculée). La composition de référence recompte ces règles
+union n'est pas calculée). Autre limite : la part est par `ClientId`, et
+l'identité vient du service. Quatre identités prennent les huit flous : si
+le service donne un `ClientId` par connexion et non par application, une
+application qui ouvre quatre connexions prive encore les autres. C'est au
+service de borner les identités par application (OJ-9). Une couche posée,
+retirée, déplacée, passée devant ou changée refait les verres qui gagnent
+ou perdent ainsi leur flou, même hors de sa zone. La composition de référence recompte ces règles
 à part, sans rien demander à la scène ; la valeur 2 est une proposition
 (OJ-9).
 
@@ -568,19 +582,26 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
 - **Échéances : l'opération entière, pas la seule barrière.** Une image
   (de sa première passe à la barrière levée), un téléversement, une mise à
   jour, un oubli, une relecture, une remise en ordre (`abandon`, qui a la
-  sienne), la fermeture : chacun a `OPERATION_DEADLINE_MICROS` (2 s) ;
-  l'ouverture a `OPEN_DEADLINE_MICROS` (10 s : elle compile six pipelines).
-  L'échéance est lue à l'horloge du transport (`Transport::now`) **après
-  chaque échange** ; dépassée, la carte est perdue (`Timeout`). Les pauses
-  de l'attente de la barrière sont comptées aussi, pour qu'une horloge
-  figée ne rende pas l'attente sans fin. **Le pire cas exact** : l'échéance
-  plus *un* échange en cours, que la carte ne peut pas interrompre — c'est
-  au porteur de le borner, et le trait `Transport` l'exige par écrit (une
-  valeur courte pour un compositeur). Le banc donne 5 s par commande (60 s
-  avant la 0.7.2) : au pire 7 s pour une image face à un hôte qui se tait,
-  12 s pour une image abandonnée puis remise en ordre. Un hôte qui répond
-  à chaque commande juste sous le délai du porteur ne tient donc plus la
-  carte indéfiniment : la deuxième réponse tardive la perd.
+  sienne), la fermeture (la sienne aussi, même avec une image ouverte) :
+  chacun a `OPERATION_DEADLINE_MICROS` (2 s) ; l'ouverture a
+  `OPEN_DEADLINE_MICROS` (10 s : elle compile six pipelines). Ce qui est
+  compté est **le temps passé à attendre l'hôte** : la durée de chaque
+  échange, lue à l'horloge du transport (`Transport::now`) avant et après,
+  plus les pauses de l'attente de la barrière (comptées même si l'horloge
+  est figée). Le temps que l'appelant laisse filer entre deux appels — une
+  image ouverte, fermée sans être remise, reprise plus tard — n'est pas à
+  la charge de l'hôte et ne perd pas la carte (0.7.3). Échéance dépassée :
+  carte perdue (`Timeout`). **Le pire cas exact** : l'hôte retient une
+  opération l'échéance plus *un* échange en cours, que la carte ne peut pas
+  interrompre — c'est au porteur de le borner, et le trait `Transport`
+  l'exige par écrit (une valeur courte pour un compositeur). Le banc donne
+  5 s par commande : au pire 7 s pour une image face à un hôte qui se
+  tait ; une image abandonnée puis remise en ordre, ou un appel sur une
+  carte en désordre (remise en ordre puis opération), cumulent deux
+  échéances. Un hôte qui répond à chaque commande juste sous le délai du
+  porteur ne tient plus la carte indéfiniment : la deuxième réponse
+  tardive la perd. Avec une horloge figée, les échanges ne sont plus
+  mesurés : seul le délai du porteur borne chacun.
 - **Oubli d'une surface** : `forget` ne détruit jamais une image dont le
   travail enregistré ou soumis se sert encore. La surface cesse d'exister
   tout de suite pour l'appelant ; son image est rendue — et son budget avec
@@ -681,7 +702,12 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   floutés par client, verres cachés non comptés, couches à marque
   contrefaite) : 300 scènes, 8 704 pas sans rien à rendre, 41 747 700
   pixels relus, 9 840 tirages translucides, 4 210 flous (2 189 677 pixels
-  floutés), environ 668 000 commandes Venus en 79 s, écart 0. Les scènes portent des couches
+  floutés), environ 668 000 commandes Venus en 79 s, écart 0. À la 0.7.3 la campagne
+  pose en plus des aplats opaques sur les verres et concentre les verres
+  sur deux clients (c'est ce qui lui fait voir le défaut R1) : 300 scènes,
+  8 845 pas sans rien à rendre, 9 813 tirages translucides, 3 664 flous
+  (2 028 064 pixels floutés), environ 654 000 commandes Venus en 76 s,
+  écart 0. Les scènes portent des couches
   translucides, des
   surfaces non prémultipliées, absentes ou trop petites, des mises à jour
   par zone, des couches du système, des écrans jusqu'à 160 pixels ;
@@ -734,16 +760,33 @@ pixel. Mesure du 2026-12-24, carte « Intel(R) Graphics (ARL) » :
 
 | Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile | Min. – max. |
 |---|---|---|---|---|---|
-| le pointeur bouge | 399 | 27 | 1,99 ms | 3,62 ms | 1,87 – 4,22 ms |
-| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 4,04 ms | 6,10 ms | 3,90 – 7,33 ms |
-| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 3,47 ms | 4,74 ms | 2,27 – 7,09 ms |
+| le pointeur bouge | 399 | 27 | 1,93 ms | 3,17 ms | 1,87 – 4,03 ms |
+| une fenêtre redessine 64 × 64 (téléversement compris) | 4 096 | 39 | 3,92 ms | 5,67 ms | 3,43 – 7,27 ms |
+| tout l'écran abîmé (flou de la barre compris) | 1 024 000 | 46 | 3,22 ms | 4,18 ms | 2,06 – 5,25 ms |
 
-Mesure de la 0.7.2 (le nombre de commandes par image n'a pas changé depuis
-la 0.7.0 : les dépendances sont dans les passes, les barrières dans la
-seule relecture, l'échéance est une lecture d'horloge). À la 0.7.1 les
-médianes étaient 1,93, 3,92 et 2,68 ms sous une charge moindre : l'écart
-est dans le bruit de la machine, pas attribué. **Charge de la machine
-pendant la mesure** : charge moyenne 9,5 (1 min), 14,3 (5 min), 12,3 (15 min)
+Mesure de la 0.7.3, troisième tour de la comparaison ci-dessous (le nombre
+de commandes par image n'a pas changé depuis la 0.7.0).
+
+**L'écart de la 0.7.2 n'est pas dans le code.** La 0.7.2 avait mesuré
+3,47 ms de médiane pour l'écran entier, contre 2,68 ms à la 0.7.1. Les
+exécutables de la 0.7.1 et de la 0.7.3 ont été rejoués en alternance, trois
+tours, dans les mêmes conditions (`scratch/opale/ab/ab.log`) :
+
+| Médiane, trois tours | 0.7.1 | 0.7.3 |
+|---|---|---|
+| le pointeur bouge | 1,98 / 1,99 / 2,04 ms | 1,99 / 1,98 / 1,93 ms |
+| une fenêtre redessine | 3,97 / 4,01 / 4,30 ms | 4,46 / 4,01 / 3,92 ms |
+| tout l'écran abîmé | 3,55 / 3,34 / 3,31 ms | 3,63 / 3,38 / 3,22 ms |
+
+La 0.7.1 rejouée aujourd'hui donne elle-même 3,3 à 3,6 ms pour l'écran
+entier : les deux versions ne se distinguent pas, et la différence d'un
+tour à l'autre dépasse celle d'une version à l'autre. Les 2,68 ms de la
+0.7.1 tenaient à l'état de la machine ce jour-là. **Ce que cette mesure ne
+dit pas** : elle devait être prise à charge basse (moins de 3) ; après 45
+minutes d'attente la charge n'était descendue qu'à 6,2 (d'autres travaux
+occupaient la machine, hors de ma main), et la comparaison a été jouée à
+cette charge. Une mesure au calme reste à faire. **Charge de la machine
+pendant la mesure** : charge moyenne 6,2 à 6,6 (1 min), 7,4 (5 min), 8,3 (15 min)
 sur une machine de travail occupée par d'autres tâches ; le banc lui-même
 était borné à trois cœurs. Ces durées sont donc
 pessimistes et bruitées ; ce sont des mesures, pas des seuils, et la porte
@@ -899,7 +942,7 @@ moyens et sept mineurs, aucun grave ; la 0.7.2 les traite tous.
 | N1, régression de M1 : passe d'effacement incompatible avec les tampons d'image | la dépendance `EXTERNAL → 0` est déclarée sur **les deux** passes (« Render Pass Compatibility » : les dépendances ne sont pas exceptées) ; l'hôte docile juge la compatibilité à `vkCmdBeginRenderPass` et à `vkCmdBindPipeline` ; confirmé par la couche de validation (erreur 00904 en 0.7.1, absente en 0.7.2) |
 | N2, dégât dans une zone déjà abîmée perdu entre `frame` et `done` | tout dégât non vide compte, avant le test d'inclusion ; les deux cas du relecteur en essai (zone incluse ; bande de confiance et invite) |
 | N3, `VK_ERROR_DEVICE_LOST` traité en refus | perd la carte, `lost()` vrai, plus aucune commande |
-| N4, couches sans propriétaire, registre hors du chemin réel | `LayerId` et `SurfaceId` sans constructeur public hors système : le registre est la seule fabrique ; couches traduites, bornées, rendues au départ ; `ForeignLayer` |
+| N4, couches sans propriétaire, registre hors du chemin réel | `LayerId` et `SurfaceId` sans constructeur public hors système : un identifiant d'application ne sort que d'un registre ; couches traduites, bornées, rendues au départ ; `ForeignLayer` |
 | M3 (reste), 2 s pour la barrière seule | échéance par opération entière, lue après chaque échange ; ouverture et fermeture comprises ; contrat de délai écrit au trait `Transport` ; pire cas dit |
 | 1, réserve d'octets nulle par défaut | un huitième de ce que l'ouverture laisse, d'office, sur les deux cartes |
 | 2, aucun délai demandé au porteur | écrit au trait ; banc à 5 s par commande |
@@ -908,6 +951,20 @@ moyens et sept mineurs, aucun grave ; la 0.7.2 les traite tous.
 | 5, `Registre::system` sature | `Exhausted` ; surfaces et couches |
 | 6, commentaires décollés | recollés (échéance, `texture`/`room`, hôte docile) |
 | 7, l'hôte docile ne juge pas la compatibilité | il la juge ; l'ordre lecture → écriture reste hors de son jugement, c'est écrit |
+
+## Relecture de la 0.7.2
+
+La relecture de `e3e60e7..e0e009f` a fermé N1 à N4 et M3, et rendu un
+constat moyen introduit par la 0.7.2 et quatre mineurs ; la 0.7.3 les
+traite.
+
+| Constat | Suite |
+|---|---|
+| R1, poser une couche donne le flou à un autre verre sans l'abîmer | `push` relève les verres floutés avant de placer la couche, puis refait ceux qui changent ; les autres chemins (retrait, changement, passage devant, bande de confiance) le faisaient déjà, revus un à un |
+| 1, l'échéance d'image compte le temps de l'appelant | seul le temps passé à attendre l'hôte est compté |
+| 2, part de flou par `ClientId` | limite écrite ici et dans OJ-9 : au service de borner les identités par application |
+| 3, « seule fabrique » dit trop fort | texte corrigé ; `Registre` n'est plus clonable |
+| 4, deux trous d'essai | fermeture avec une image ouverte essayée ; `ForeignLayer` jugé à la pose seulement, la branche inatteignable retirée |
 
 ## Relecture de la 0.7.0
 

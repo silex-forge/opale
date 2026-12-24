@@ -174,6 +174,11 @@ pub trait Carte {
     fn surface(&self, id: SurfaceId) -> Option<(u32, u32)>;
     /// Ouvre une passe : la zone est remplie de `clear` rendu opaque, rien
     /// ne sera écrit en dehors.
+    ///
+    /// Une image ouverte se finit par [`Carte::present`] ou
+    /// [`Carte::abandon`]. Une carte peut borner le temps qu'elle attend
+    /// son hôte pendant l'image ; le temps que l'appelant laisse passer
+    /// entre deux appels ne lui est pas compté.
     fn begin(&mut self, clip: Rect, clear: u32) -> Result<(), CarteError>;
     /// Un tirage dans la passe ouverte.
     fn draw(&mut self, tirage: &Tirage) -> Result<(), CarteError>;
