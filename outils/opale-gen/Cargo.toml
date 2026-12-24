@@ -1,0 +1,15 @@
+[package]
+name = "opale-gen"
+description = "Outil de l'hôte : engendre opale-vk depuis les registres XML de Vulkan et de Venus, par liste blanche. Jamais livré."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Outil de l'hôte : `std`, et les lints de panique du produit ne s'y
+# appliquent pas (une erreur arrête l'outil avec un message).
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"

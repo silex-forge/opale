@@ -1,0 +1,47 @@
+# Intégration continue d'Opale : la porte de qualité sans carte.
+#
+# L'essai de bout en bout (`./check.sh --carte`) demande virgl_test_server et
+# une carte avec un pilote Vulkan : il ne se joue pas ici, seulement sur la
+# machine de travail. La porte garde les essais purs, le contrôle que le
+# source engendré d'opale-vk et les modules SPIR-V commités sont à jour.
+name: CI
+
+# Pas de déclencheur sur les tags : un tag ne se pose que sur un SHA déjà
+# vert de main.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Porte (fmt, dépendances, clippy, no_std, essais, doc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # Sans argument, rustup installe la chaîne de rust-toolchain.toml
+      # (1.96.0, rustfmt, clippy, cible x86_64-unknown-none).
+      - name: Chaîne de rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: ./check.sh
+        env:
+          CARGO_BUILD_JOBS: "4"
+          RUST_TEST_THREADS: "4"
+        run: ./check.sh

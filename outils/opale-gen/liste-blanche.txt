@@ -1,0 +1,104 @@
+# Liste blanche d'opale-vk : les seules commandes Vulkan qu'Opale sait
+# encoder, et les seules structures admises dans une chaîne `pNext`.
+# Une ligne par entrée : `commande <nom>` ou `chaine <nom>`.
+# Vulkan 1.1 du cœur, passes de rendu classiques, aucune extension de
+# fenêtrage. Ajouter une ligne ici, puis `cargo run -p opale-gen`.
+
+# Ouverture.
+commande vkEnumerateInstanceVersion
+commande vkCreateInstance
+commande vkDestroyInstance
+commande vkEnumeratePhysicalDevices
+commande vkGetPhysicalDeviceProperties
+commande vkGetPhysicalDeviceMemoryProperties
+commande vkGetPhysicalDeviceQueueFamilyProperties
+commande vkGetPhysicalDeviceFormatProperties
+commande vkGetPhysicalDeviceImageFormatProperties
+commande vkEnumerateDeviceExtensionProperties
+commande vkCreateDevice
+commande vkDestroyDevice
+commande vkGetDeviceQueue2
+
+# Mémoire.
+commande vkAllocateMemory
+commande vkFreeMemory
+commande vkGetMemoryResourcePropertiesMESA
+
+# Ressources.
+commande vkCreateBuffer
+commande vkDestroyBuffer
+commande vkGetBufferMemoryRequirements
+commande vkBindBufferMemory
+commande vkCreateImage
+commande vkDestroyImage
+commande vkGetImageMemoryRequirements
+commande vkBindImageMemory
+commande vkGetImageSubresourceLayout
+commande vkCreateImageView
+commande vkDestroyImageView
+commande vkCreateSampler
+commande vkDestroySampler
+
+# Pipelines.
+commande vkCreateShaderModule
+commande vkDestroyShaderModule
+commande vkCreateRenderPass
+commande vkDestroyRenderPass
+commande vkCreateFramebuffer
+commande vkDestroyFramebuffer
+commande vkCreateDescriptorSetLayout
+commande vkDestroyDescriptorSetLayout
+commande vkCreatePipelineLayout
+commande vkDestroyPipelineLayout
+commande vkCreateGraphicsPipelines
+commande vkDestroyPipeline
+commande vkCreateDescriptorPool
+commande vkDestroyDescriptorPool
+commande vkAllocateDescriptorSets
+commande vkUpdateDescriptorSets
+
+# Enregistrement.
+commande vkCreateCommandPool
+commande vkDestroyCommandPool
+commande vkAllocateCommandBuffers
+commande vkBeginCommandBuffer
+commande vkCmdBeginRenderPass
+commande vkCmdBindPipeline
+commande vkCmdSetViewport
+commande vkCmdSetScissor
+commande vkCmdBindDescriptorSets
+commande vkCmdBindVertexBuffers
+commande vkCmdPushConstants
+commande vkCmdDraw
+commande vkCmdEndRenderPass
+commande vkCmdCopyBufferToImage
+commande vkCmdCopyImageToBuffer
+commande vkCmdPipelineBarrier
+commande vkEndCommandBuffer
+commande vkResetCommandBuffer
+
+# Synchronisation.
+commande vkCreateFence
+commande vkDestroyFence
+commande vkResetFences
+commande vkGetFenceStatus
+commande vkWaitForFences
+commande vkQueueSubmit
+commande vkQueueWaitIdle
+
+# Transport de Venus.
+commande vkSetReplyCommandStreamMESA
+commande vkSeekReplyCommandStreamMESA
+commande vkExecuteCommandStreamsMESA
+commande vkCreateRingMESA
+commande vkDestroyRingMESA
+commande vkNotifyRingMESA
+commande vkWriteRingExtraMESA
+commande vkSubmitVirtqueueSeqnoMESA
+commande vkWaitVirtqueueSeqnoMESA
+commande vkWaitRingSeqnoMESA
+
+# Chaînes `pNext` : l'export de mémoire (présentation directe, chemin A) et
+# la ligne de temps d'une file (barrières par `ring_idx`).
+chaine VkExportMemoryAllocateInfo
+chaine VkDeviceQueueTimelineInfoMESA

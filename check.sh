@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Porte de qualité d'Opale.
+#
+# Usage : ./check.sh            (tout ce qui ne demande pas de carte)
+#         ./check.sh --carte    (en plus : l'essai de bout en bout contre
+#                                virgl_test_server et la carte de l'hôte)
+#
+# Étapes : sommes des fichiers tiers, format, dépendances (aucune tierce
+# dans le produit), en-têtes des crates, clippy, construction sans `std`,
+# essais (dont : source engendré à jour, modules SPIR-V à jour),
+# documentation.
+#
+# Sur une machine partagée, lancer dans un cgroup à mémoire plafonnée.
+set -euo pipefail
+cd "$(dirname "$0")"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
+
+mode="${1:-}"
+case "$mode" in
+    "" | --carte) ;;
+    *)
+        echo "usage : ./check.sh [--carte]" >&2
+        exit 2
+        ;;
+esac
+
+step() { printf '\n== %s\n' "$1"; }
+fail() {
+    echo "ÉCHEC : $1" >&2
+    exit 1
+}
+
+# Crates du produit : `no_std`, sans `unsafe`, sans dépendance tierce.
+PRODUCT=()
+for manifest in crates/*/Cargo.toml; do
+    PRODUCT+=("$(basename "$(dirname "$manifest")")")
+done
+
+step "fichiers tiers : sommes de tiers/venus"
+(cd tiers/venus && sha256sum --quiet -c SHA256SUMS) || fail "un fichier de tiers/venus a changé"
+
+step "format"
+cargo fmt --all --check
+
+step "dépendances : rien de tiers dans le produit, pas de build.rs"
+for crate in "${PRODUCT[@]}"; do
+    [[ ! -e "crates/$crate/build.rs" ]] || fail "$crate : build.rs"
+    # Dépendances normales et de construction, toutes fonctionnalités : seuls
+    # les noms « opale-* » et « gres-* » passent.
+    foreign=$(cargo tree -p "$crate" -e normal,build --all-features --prefix none --locked |
+        awk '{print $1}' | sort -u | grep -v -E '^(opale|gres)-' || true)
+    [[ -z "$foreign" ]] || fail "$crate dépend de : $foreign"
+done
+
+step "en-têtes : no_std et forbid(unsafe_code) dans chaque crate du produit"
+for crate in "${PRODUCT[@]}"; do
+    lib="crates/$crate/src/lib.rs"
+    grep -q '^#!\[no_std\]' "$lib" || fail "$crate : #![no_std] manque"
+    grep -q '^#!\[forbid(unsafe_code)\]' "$lib" || fail "$crate : #![forbid(unsafe_code)] manque"
+    if grep -rn --include='*.rs' -w 'unsafe' "crates/$crate/src" | grep -v 'forbid(unsafe_code)'; then
+        fail "$crate : le mot unsafe apparaît"
+    fi
+done
+
+step "clippy (-D warnings, toutes cibles)"
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+step "construction sans std (x86_64-unknown-none)"
+for crate in "${PRODUCT[@]}"; do
+    cargo build -p "$crate" --target x86_64-unknown-none --locked
+done
+
+step "essais"
+cargo test --workspace --locked
+
+step "documentation (avertissements refusés)"
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+
+if [[ "$mode" == "--carte" ]]; then
+    step "bout en bout : virgl_test_server --venus et la carte de l'hôte"
+    cargo run -p opale-banc --locked -- triangle
+fi
+
+printf '\nPorte verte.\n'

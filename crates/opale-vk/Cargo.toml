@@ -1,0 +1,12 @@
+[package]
+name = "opale-vk"
+description = "Sous-ensemble de Vulkan encodé pour Venus (VK_EXT_command_serialization) : source engendré par opale-gen."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
