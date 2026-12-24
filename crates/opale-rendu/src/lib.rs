@@ -1,0 +1,637 @@
+//! `opale-rendu` : le planificateur de rendu, derrière le trait [`Carte`].
+//!
+//! Le planificateur ([`render`]) prend l'image que la scène a calculée
+//! (`opale_scene::Frame`) et la joue sur une carte, avec une **liste fermée**
+//! de tirages ([`Tirage`]). Il ne sait rien de Vulkan ; la carte ne sait rien
+//! de la scène. Il ne croit pas la scène sur parole : tout ce qui sortirait
+//! de l'écran, de la passe ou d'une surface est rogné ou refusé avant
+//! d'atteindre la carte.
+//!
+//! [`FausseCarte`] est la carte logicielle de référence : elle compose en
+//! entiers, et dit ce que doit donner, au pixel près, une carte réelle
+//! rendant sans effet.
+//!
+//! Une image vide (rien n'a changé) ne donne **aucun** appel à la carte.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use opale_scene::{Frame, Rect, Source, SurfaceId};
+
+/// Nombre maximal de surfaces qu'une carte garde (quota de la conception).
+pub const MAX_SURFACES: usize = 64;
+/// Côté maximal d'une surface ou de l'écran, en pixels.
+pub const MAX_SIDE: u32 = 8192;
+/// Nombre maximal de passes d'une image.
+pub const MAX_PASSES: usize = opale_scene::MAX_DAMAGE;
+/// Nombre maximal de tirages d'une passe.
+pub const MAX_DRAWS: usize = opale_scene::MAX_LAYERS;
+
+/// Un tirage : la liste est fermée, une carte n'a rien d'autre à savoir
+/// rendre à ce jalon. Les couleurs sont prémultipliées, le mélange est
+/// « source par-dessus » (`ONE`, `ONE_MINUS_SRC_ALPHA`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tirage {
+    /// `Aplat` : un rectangle d'une couleur.
+    Aplat {
+        /// Destination, dans la passe.
+        dst: Rect,
+        /// Couleur prémultipliée.
+        color: u32,
+    },
+    /// `Couche` : un rectangle des pixels d'une surface, à l'échelle 1,
+    /// fois une opacité.
+    Couche {
+        /// Destination, dans la passe.
+        dst: Rect,
+        /// La surface.
+        surface: SurfaceId,
+        /// Colonne, dans la surface, du coin haut gauche de la destination.
+        x: u32,
+        /// Ligne, dans la surface, du coin haut gauche de la destination.
+        y: u32,
+        /// Opacité : 255, opaque.
+        opacity: u8,
+    },
+}
+
+/// Refus d'une carte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarteError {
+    /// Taille nulle, trop grande, ou qui ne correspond pas aux pixels donnés.
+    Size,
+    /// Plus de [`MAX_SURFACES`] surfaces.
+    TooManySurfaces,
+    /// Surface inconnue.
+    UnknownSurface,
+    /// Appel hors de son moment : tirage sans passe, passe dans une passe.
+    Sequence,
+    /// Rectangle qui sort de l'écran, de la passe ou de la surface.
+    Bounds,
+    /// La carte elle-même a échoué (carte réelle : hôte, pilote, mémoire).
+    Device,
+}
+
+/// Ce qu'Opale demande à une carte.
+pub trait Carte {
+    /// Taille de l'écran, en pixels.
+    fn size(&self) -> (u32, u32);
+    /// Donne ou remplace les pixels d'une surface (`0xAARRGGBB`
+    /// prémultipliés, ligne par ligne).
+    fn upload(
+        &mut self,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        pixels: &[u32],
+    ) -> Result<(), CarteError>;
+    /// Oublie une surface ; sans effet si elle est inconnue.
+    fn forget(&mut self, id: SurfaceId);
+    /// Taille d'une surface connue.
+    fn surface(&self, id: SurfaceId) -> Option<(u32, u32)>;
+    /// Ouvre une passe : la zone est remplie de `clear`, rien ne sera écrit
+    /// en dehors.
+    fn begin(&mut self, clip: Rect, clear: u32) -> Result<(), CarteError>;
+    /// Un tirage dans la passe ouverte.
+    fn draw(&mut self, tirage: &Tirage) -> Result<(), CarteError>;
+    /// Ferme la passe.
+    fn end(&mut self) -> Result<(), CarteError>;
+    /// Montre l'image.
+    fn present(&mut self) -> Result<(), CarteError>;
+}
+
+/// Refus du planificateur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenduError {
+    /// L'image dépasse [`MAX_PASSES`] ou [`MAX_DRAWS`].
+    TooLarge,
+    /// Une passe sort de l'écran, ou un tirage de sa passe.
+    Bounds,
+    /// La carte a refusé.
+    Carte(CarteError),
+}
+
+impl From<CarteError> for RenduError {
+    fn from(error: CarteError) -> Self {
+        Self::Carte(error)
+    }
+}
+
+/// Ce qu'une image a coûté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stats {
+    /// Passes jouées.
+    pub passes: u32,
+    /// Tirages joués.
+    pub draws: u32,
+    /// Tirages laissés de côté : surface que la carte ne connaît pas (le
+    /// client n'a encore rien donné), ou toute hors de la surface.
+    pub skipped: u32,
+    /// Pixels de l'écran recomposés (somme des zones des passes).
+    pub pixels: u64,
+}
+
+/// Joue une image sur une carte. Une image vide ne touche pas à la carte.
+///
+/// Tout est jugé **avant** le premier appel à la carte : une image refusée
+/// ne laisse pas l'écran à moitié rendu.
+pub fn render(carte: &mut impl Carte, frame: &Frame) -> Result<Stats, RenduError> {
+    if frame.passes.is_empty() {
+        return Ok(Stats::default());
+    }
+    let (width, height) = carte.size();
+    let screen = Rect::new(0, 0, width, height);
+    if frame.passes.len() > MAX_PASSES {
+        return Err(RenduError::TooLarge);
+    }
+    for pass in &frame.passes {
+        if pass.draws.len() > MAX_DRAWS {
+            return Err(RenduError::TooLarge);
+        }
+        if pass.clip.is_empty() || !screen.contains(&pass.clip) {
+            return Err(RenduError::Bounds);
+        }
+        if pass
+            .draws
+            .iter()
+            .any(|d| d.dst.is_empty() || !pass.clip.contains(&d.dst))
+        {
+            return Err(RenduError::Bounds);
+        }
+    }
+    let mut stats = Stats::default();
+    for pass in &frame.passes {
+        carte.begin(pass.clip, pass.clear | 0xFF00_0000)?;
+        for draw in &pass.draws {
+            match plan(carte, draw.dst, draw.source) {
+                Some(tirage) => {
+                    carte.draw(&tirage)?;
+                    stats.draws = stats.draws.saturating_add(1);
+                }
+                None => stats.skipped = stats.skipped.saturating_add(1),
+            }
+        }
+        carte.end()?;
+        stats.passes = stats.passes.saturating_add(1);
+        stats.pixels = stats
+            .pixels
+            .saturating_add(u64::from(pass.clip.w).saturating_mul(u64::from(pass.clip.h)));
+    }
+    carte.present()?;
+    Ok(stats)
+}
+
+/// Le tirage d'une source ; `None` s'il n'y a rien à tirer. Une surface plus
+/// petite que sa couche ne couvre que ce qu'elle a : le reste laisse voir ce
+/// qui est derrière, jamais des pixels pris hors de la surface.
+fn plan(carte: &impl Carte, dst: Rect, source: Source) -> Option<Tirage> {
+    match source {
+        Source::Fill(color) => Some(Tirage::Aplat { dst, color }),
+        Source::Surface { id, x, y, opacity } => {
+            let (width, height) = carte.surface(id)?;
+            let w = dst.w.min(width.checked_sub(x)?);
+            let h = dst.h.min(height.checked_sub(y)?);
+            let dst = Rect::new(dst.x, dst.y, w, h);
+            (!dst.is_empty()).then_some(Tirage::Couche {
+                dst,
+                surface: id,
+                x,
+                y,
+                opacity,
+            })
+        }
+    }
+}
+
+/// Mélange « source par-dessus » de deux couleurs prémultipliées, en
+/// entiers, arrondi au plus proche : `src + dst × (255 − alpha(src)) / 255`,
+/// borné à 255 par canal.
+#[must_use]
+pub fn over(src: u32, dst: u32) -> u32 {
+    let keep = u32::from(u8::MAX).saturating_sub(src >> 24);
+    let mut out = [0u8; 4];
+    for ((o, s), d) in out.iter_mut().zip(src.to_le_bytes()).zip(dst.to_le_bytes()) {
+        let kept = u32::from(d)
+            .saturating_mul(keep)
+            .saturating_add(127)
+            .checked_div(255)
+            .unwrap_or(0);
+        *o = u8::try_from(u32::from(s).saturating_add(kept)).unwrap_or(u8::MAX);
+    }
+    u32::from_le_bytes(out)
+}
+
+struct Texture {
+    width: u32,
+    height: u32,
+    pixels: Vec<u32>,
+}
+
+/// Ce que la carte logicielle a compté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counters {
+    /// Passes ouvertes.
+    pub passes: u32,
+    /// Tirages reçus.
+    pub draws: u32,
+    /// Images montrées.
+    pub presents: u32,
+}
+
+/// La carte logicielle de référence. Stricte : elle refuse tout appel hors
+/// de son moment et tout rectangle hors bornes, au lieu de rogner — c'est
+/// le planificateur qu'elle sert à juger.
+pub struct FausseCarte {
+    width: u32,
+    height: u32,
+    pixels: Vec<u32>,
+    textures: BTreeMap<u32, Texture>,
+    pass: Option<Rect>,
+    counters: Counters,
+}
+
+fn area(width: u32, height: u32) -> Result<usize, CarteError> {
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        return Err(CarteError::Size);
+    }
+    usize::try_from(u64::from(width).saturating_mul(u64::from(height)))
+        .map_err(|_| CarteError::Size)
+}
+
+/// Rang du pixel (`x`, `y`) dans une image de cette largeur.
+fn at(width: u32, x: u32, y: u32) -> Option<usize> {
+    usize::try_from(
+        u64::from(y)
+            .checked_mul(u64::from(width))?
+            .checked_add(u64::from(x))?,
+    )
+    .ok()
+}
+
+impl FausseCarte {
+    /// Une carte dont l'écran, noir et transparent, a cette taille.
+    pub fn new(width: u32, height: u32) -> Result<Self, CarteError> {
+        let pixels = alloc::vec![0; area(width, height)?];
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            textures: BTreeMap::new(),
+            pass: None,
+            counters: Counters::default(),
+        })
+    }
+
+    /// Les pixels de l'écran, ligne par ligne.
+    #[must_use]
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+
+    /// Ce qui a été compté depuis la création.
+    #[must_use]
+    pub fn counters(&self) -> Counters {
+        self.counters
+    }
+
+    /// Le rectangle, s'il est dans la passe ouverte, en coordonnées non
+    /// signées (une passe est dans l'écran).
+    fn inside(&self, dst: &Rect) -> Result<(u32, u32), CarteError> {
+        let clip = self.pass.ok_or(CarteError::Sequence)?;
+        if dst.is_empty() || !clip.contains(dst) {
+            return Err(CarteError::Bounds);
+        }
+        match (u32::try_from(dst.x), u32::try_from(dst.y)) {
+            (Ok(x), Ok(y)) => Ok((x, y)),
+            _ => Err(CarteError::Bounds),
+        }
+    }
+
+    /// Écrit `color(colonne, ligne)` sur chaque pixel du rectangle, mélangé
+    /// ou non à ce qui s'y trouve.
+    fn fill(
+        &mut self,
+        (left, top): (u32, u32),
+        (w, h): (u32, u32),
+        blend: bool,
+        color: impl Fn(u32, u32) -> Option<u32>,
+    ) -> Result<(), CarteError> {
+        for row in 0..h {
+            for col in 0..w {
+                let x = left.checked_add(col).ok_or(CarteError::Bounds)?;
+                let y = top.checked_add(row).ok_or(CarteError::Bounds)?;
+                let src = color(col, row).ok_or(CarteError::Bounds)?;
+                let slot = at(self.width, x, y)
+                    .and_then(|i| self.pixels.get_mut(i))
+                    .ok_or(CarteError::Bounds)?;
+                *slot = if blend { over(src, *slot) } else { src };
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Carte for FausseCarte {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn upload(
+        &mut self,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        pixels: &[u32],
+    ) -> Result<(), CarteError> {
+        if area(width, height)? != pixels.len() {
+            return Err(CarteError::Size);
+        }
+        if !self.textures.contains_key(&id.0) && self.textures.len() >= MAX_SURFACES {
+            return Err(CarteError::TooManySurfaces);
+        }
+        self.textures.insert(
+            id.0,
+            Texture {
+                width,
+                height,
+                pixels: pixels.to_vec(),
+            },
+        );
+        Ok(())
+    }
+
+    fn forget(&mut self, id: SurfaceId) {
+        self.textures.remove(&id.0);
+    }
+
+    fn surface(&self, id: SurfaceId) -> Option<(u32, u32)> {
+        self.textures.get(&id.0).map(|t| (t.width, t.height))
+    }
+
+    fn begin(&mut self, clip: Rect, clear: u32) -> Result<(), CarteError> {
+        if self.pass.is_some() {
+            return Err(CarteError::Sequence);
+        }
+        if clip.is_empty() || !Rect::new(0, 0, self.width, self.height).contains(&clip) {
+            return Err(CarteError::Bounds);
+        }
+        self.pass = Some(clip);
+        self.counters.passes = self.counters.passes.saturating_add(1);
+        let origin = self.inside(&clip)?;
+        self.fill(origin, (clip.w, clip.h), false, |_, _| Some(clear))
+    }
+
+    fn draw(&mut self, tirage: &Tirage) -> Result<(), CarteError> {
+        self.counters.draws = self.counters.draws.saturating_add(1);
+        match *tirage {
+            Tirage::Aplat { dst, color } => {
+                let origin = self.inside(&dst)?;
+                self.fill(origin, (dst.w, dst.h), true, |_, _| Some(color))
+            }
+            Tirage::Couche {
+                dst,
+                surface,
+                x,
+                y,
+                opacity,
+            } => {
+                let origin = self.inside(&dst)?;
+                // La texture sort de la carte le temps du tirage : l'écran
+                // et elle ne s'empruntent pas en même temps.
+                let texture = self
+                    .textures
+                    .remove(&surface.0)
+                    .ok_or(CarteError::UnknownSurface)?;
+                let texel = |col: u32, row: u32| {
+                    let (sx, sy) = (x.checked_add(col)?, y.checked_add(row)?);
+                    if sx >= texture.width || sy >= texture.height {
+                        return None;
+                    }
+                    let pixel = at(texture.width, sx, sy).and_then(|i| texture.pixels.get(i))?;
+                    Some(opale_scene::scale(*pixel, opacity))
+                };
+                let done = self.fill(origin, (dst.w, dst.h), true, texel);
+                self.textures.insert(surface.0, texture);
+                done
+            }
+        }
+    }
+
+    fn end(&mut self) -> Result<(), CarteError> {
+        self.pass.take().map(|_| ()).ok_or(CarteError::Sequence)
+    }
+
+    fn present(&mut self) -> Result<(), CarteError> {
+        if self.pass.is_some() {
+            return Err(CarteError::Sequence);
+        }
+        self.counters.presents = self.counters.presents.saturating_add(1);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use opale_scene::{Draw, Pass};
+
+    #[test]
+    fn over_is_exact_at_the_ends_and_rounds_in_between() {
+        assert_eq!(
+            over(0xFF11_2233, 0xFF99_8877),
+            0xFF11_2233,
+            "opaque : la source"
+        );
+        assert_eq!(over(0, 0xFF99_8877), 0xFF99_8877, "transparente : le fond");
+        // Alpha 128 : le fond compte pour 127 / 255. Alpha : 128 + 127 = 255 ;
+        // rouge : 64 + (153 × 127 + 127) / 255 = 64 + 76 = 140 = 0x8C.
+        assert_eq!(over(0x8040_0000, 0xFF99_0000), 0xFF8C_0000);
+        // Source non prémultipliée d'un client hostile : borné, pas de débordement.
+        assert_eq!(over(0x00FF_FFFF, 0xFFFF_FFFF), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn the_card_refuses_what_is_out_of_sequence_or_out_of_bounds() {
+        assert_eq!(FausseCarte::new(0, 4).err(), Some(CarteError::Size));
+        assert_eq!(
+            FausseCarte::new(MAX_SIDE + 1, 4).err(),
+            Some(CarteError::Size)
+        );
+        let mut carte = FausseCarte::new(4, 4).unwrap();
+        let aplat = Tirage::Aplat {
+            dst: Rect::new(0, 0, 1, 1),
+            color: 0xFF00_0000,
+        };
+        assert_eq!(carte.draw(&aplat), Err(CarteError::Sequence));
+        assert_eq!(carte.end(), Err(CarteError::Sequence));
+        assert_eq!(
+            carte.begin(Rect::new(2, 2, 3, 1), 0),
+            Err(CarteError::Bounds)
+        );
+        assert_eq!(
+            carte.begin(Rect::new(-1, 0, 2, 1), 0),
+            Err(CarteError::Bounds)
+        );
+        carte.begin(Rect::new(1, 1, 2, 2), 0xFF00_0000).unwrap();
+        assert_eq!(
+            carte.begin(Rect::new(0, 0, 1, 1), 0),
+            Err(CarteError::Sequence)
+        );
+        assert_eq!(carte.present(), Err(CarteError::Sequence));
+        // Hors de la passe, quoique dans l'écran.
+        assert_eq!(carte.draw(&aplat), Err(CarteError::Bounds));
+        let couche = |x| Tirage::Couche {
+            dst: Rect::new(1, 1, 2, 1),
+            surface: SurfaceId(1),
+            x,
+            y: 0,
+            opacity: 255,
+        };
+        assert_eq!(carte.draw(&couche(0)), Err(CarteError::UnknownSurface));
+        assert_eq!(
+            carte.upload(SurfaceId(1), 2, 1, &[0; 3]),
+            Err(CarteError::Size)
+        );
+        carte.upload(SurfaceId(1), 2, 1, &[0xFF00_00FF; 2]).unwrap();
+        // Un pixel de trop à droite de la surface.
+        assert_eq!(carte.draw(&couche(1)), Err(CarteError::Bounds));
+        assert_eq!(
+            carte.surface(SurfaceId(1)),
+            Some((2, 1)),
+            "la surface survit au refus"
+        );
+        carte.draw(&couche(0)).unwrap();
+        carte.end().unwrap();
+        carte.present().unwrap();
+        // Rien n'a été écrit hors de la passe.
+        let o = 0xFF00_0000;
+        let b = 0xFF00_00FF;
+        assert_eq!(
+            carte.pixels(),
+            [0, 0, 0, 0, 0, b, b, 0, 0, o, o, 0, 0, 0, 0, 0]
+        );
+        carte.forget(SurfaceId(1));
+        assert_eq!(carte.surface(SurfaceId(1)), None);
+    }
+
+    #[test]
+    fn the_card_keeps_a_bounded_number_of_surfaces() {
+        let mut carte = FausseCarte::new(1, 1).unwrap();
+        for i in 0..u32::try_from(MAX_SURFACES).unwrap() {
+            carte.upload(SurfaceId(i), 1, 1, &[0]).unwrap();
+        }
+        assert_eq!(
+            carte.upload(SurfaceId(1000), 1, 1, &[0]),
+            Err(CarteError::TooManySurfaces)
+        );
+        // Remplacer une surface connue reste permis.
+        carte.upload(SurfaceId(3), 1, 1, &[1]).unwrap();
+    }
+
+    fn pass(clip: Rect, draws: Vec<Draw>) -> Frame {
+        Frame {
+            passes: vec![Pass {
+                clip,
+                clear: 0,
+                draws,
+            }],
+        }
+    }
+
+    #[test]
+    fn an_empty_frame_never_reaches_the_card() {
+        let mut carte = FausseCarte::new(4, 4).unwrap();
+        assert_eq!(render(&mut carte, &Frame::default()), Ok(Stats::default()));
+        assert_eq!(carte.counters(), Counters::default());
+    }
+
+    #[test]
+    fn a_frame_out_of_bounds_is_refused_before_anything_is_drawn() {
+        let mut carte = FausseCarte::new(4, 4).unwrap();
+        let fill = |dst| Draw {
+            dst,
+            source: Source::Fill(0xFFFF_FFFF),
+        };
+        let good = Pass {
+            clip: Rect::new(0, 0, 2, 2),
+            clear: 0,
+            draws: vec![fill(Rect::new(0, 0, 2, 2))],
+        };
+        for bad in [
+            pass(Rect::new(0, 0, 5, 1), vec![]),
+            pass(Rect::new(0, 0, 0, 1), vec![]),
+            pass(Rect::new(0, 0, 2, 2), vec![fill(Rect::new(1, 1, 2, 2))]),
+            pass(Rect::new(0, 0, 2, 2), vec![fill(Rect::new(1, 1, 0, 1))]),
+        ] {
+            // La passe fautive vient après une passe saine : rien ne doit
+            // avoir été rendu pour autant.
+            let frame = Frame {
+                passes: vec![good.clone(), bad.passes[0].clone()],
+            };
+            assert_eq!(render(&mut carte, &frame), Err(RenduError::Bounds));
+        }
+        let many = Frame {
+            passes: vec![good.clone(); MAX_PASSES + 1],
+        };
+        assert_eq!(render(&mut carte, &many), Err(RenduError::TooLarge));
+        let crowded = pass(
+            Rect::new(0, 0, 2, 2),
+            vec![fill(Rect::new(0, 0, 1, 1)); MAX_DRAWS + 1],
+        );
+        assert_eq!(render(&mut carte, &crowded), Err(RenduError::TooLarge));
+        assert_eq!(carte.counters(), Counters::default());
+        assert!(carte.pixels().iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn a_surface_covers_only_what_it_has() {
+        let mut carte = FausseCarte::new(4, 2).unwrap();
+        carte
+            .upload(SurfaceId(1), 2, 1, &[0xFF00_00AA, 0xFF00_00BB])
+            .unwrap();
+        let surface = |id, x, y| Draw {
+            dst: Rect::new(0, 0, 4, 2),
+            source: Source::Surface {
+                id: SurfaceId(id),
+                x,
+                y,
+                opacity: 255,
+            },
+        };
+        // Surface de 2×1 sur une destination de 4×2, lue à partir de sa
+        // colonne 1 ; puis toute hors de la surface ; puis inconnue.
+        let frame = pass(
+            Rect::new(0, 0, 4, 2),
+            vec![
+                surface(1, 1, 0),
+                surface(1, 2, 0),
+                surface(1, 0, 1),
+                surface(9, 0, 0),
+            ],
+        );
+        let stats = render(&mut carte, &frame).unwrap();
+        assert_eq!(
+            stats,
+            Stats {
+                passes: 1,
+                draws: 1,
+                skipped: 3,
+                pixels: 8
+            }
+        );
+        let o = 0xFF00_0000;
+        assert_eq!(carte.pixels(), [0xFF00_00BB, o, o, o, o, o, o, o]);
+        assert_eq!(
+            carte.counters(),
+            Counters {
+                passes: 1,
+                draws: 1,
+                presents: 1
+            }
+        );
+    }
+}

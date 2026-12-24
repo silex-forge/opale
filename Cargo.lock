@@ -214,18 +214,29 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opale-gen"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "opale-nuanceur"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "naga",
 ]
 
 [[package]]
+name = "opale-rendu"
+version = "0.3.0"
+dependencies = [
+ "opale-scene",
+]
+
+[[package]]
+name = "opale-scene"
+version = "0.3.0"
+
+[[package]]
 name = "opale-vk"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "petgraph"

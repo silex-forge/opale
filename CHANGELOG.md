@@ -1,5 +1,34 @@
 # Journal des versions d'Opale
 
+## 0.3.0 — 2026-12-24 · « Le plan »
+
+Troisième jalon : la scène, le planificateur et la carte de référence.
+
+- **`opale-scene`** (`no_std` + `alloc`, sans `unsafe`, sans dépendance) :
+  couches de l'arrière vers l'avant (aplat ou surface, opacité, couche du
+  système toujours opaque), zones abîmées bornées (16, puis fondues), et
+  `Scene::frame` qui rend une passe par zone abîmée. Au repos, une image
+  vide.
+- **`opale-rendu`** : le trait `Carte`, la liste fermée des tirages
+  (`Aplat`, `Couche`), le planificateur `render` qui juge l'image entière
+  avant le premier appel à la carte (passes dans l'écran, tirages dans leur
+  passe, surfaces rognées à ce qu'elles ont), et `FausseCarte`, carte
+  logicielle stricte en entiers.
+- **Identique au pixel** : 300 scènes au hasard de 60 pas, comparées après
+  chaque pas à une composition simple écrite à part dans l'essai.
+- **Aucun rendu au repos** : une image vide ne donne aucun appel à la carte
+  (compteurs de `FausseCarte`), vérifié à chaque pas sans changement.
+- Défaut trouvé par les essais avant le commit : l'union de deux rectangles
+  dont l'étendue dépasse 2³² pixels rendait un rectangle vide ; elle est
+  maintenant bornée.
+- Contrôle par quatre défauts glissés à la main : chacun fait échouer
+  l'essai de composition (fait une fois, hors porte).
+- Hors de ce jalon : effets, transitions, mise à l'échelle, plusieurs
+  écrans, réalisation Vulkan du trait `Carte`.
+- Le générateur de hasard des essais est local à l'essai ; `gres-essai`
+  (campagnes à graine rejouable) le remplacera quand le dépôt épinglera
+  Grès par `dependances.toml`.
+
 ## 0.2.0 — 2026-12-24 · « La lumière »
 
 Deuxième jalon : l'assembleur SPIR-V maison et les premiers nuanceurs.

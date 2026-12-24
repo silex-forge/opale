@@ -1,0 +1,709 @@
+//! `opale-scene` : la scène de composition retenue.
+//!
+//! L'écran est décrit comme des **couches** posées de l'arrière vers
+//! l'avant ; chaque couche est un rectangle rempli d'un aplat ou des pixels
+//! d'une surface, avec une opacité. La scène retient ce qui a changé (les
+//! zones abîmées) et rend, par image, une **liste de passes et de tirages**
+//! qui ne sait rien de la carte ([`Scene::frame`]).
+//!
+//! Au repos, rien n'est abîmé et l'image est vide : aucun rendu.
+//!
+//! Ce jalon ne porte que la composition **sans effet** : ni transition, ni
+//! matériau, ni rognage à pans (ils viennent avec leurs jalons). La géométrie
+//! entière est celle d'Opale : la crate ne dépend de rien.
+//!
+//! Pixels et couleurs : `0xAARRGGBB`, **prémultipliés** (chaque canal est
+//! inférieur ou égal à l'alpha).
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+/// Nombre maximal de couches (quota de la conception).
+pub const MAX_LAYERS: usize = 64;
+/// Nombre maximal de zones abîmées retenues ; au-delà, elles sont fondues
+/// dans leur rectangle englobant.
+pub const MAX_DAMAGE: usize = 16;
+
+/// Un rectangle en pixels entiers ; `x` et `y` peuvent être négatifs (une
+/// couche peut dépasser de l'écran).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    /// Bord gauche.
+    pub x: i32,
+    /// Bord haut.
+    pub y: i32,
+    /// Largeur.
+    pub w: u32,
+    /// Hauteur.
+    pub h: u32,
+}
+
+impl Rect {
+    /// Un rectangle.
+    #[must_use]
+    pub const fn new(x: i32, y: i32, w: u32, h: u32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// Sans surface.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    /// Bord droit, exclu (sur 64 bits : aucun débordement possible).
+    #[must_use]
+    pub fn right(&self) -> i64 {
+        i64::from(self.x).saturating_add(i64::from(self.w))
+    }
+
+    /// Bord bas, exclu.
+    #[must_use]
+    pub fn bottom(&self) -> i64 {
+        i64::from(self.y).saturating_add(i64::from(self.h))
+    }
+
+    /// Entre deux bords : le rectangle, vide si les bords se croisent ou
+    /// sortent de ce qu'un rectangle sait dire.
+    fn from_edges(left: i64, top: i64, right: i64, bottom: i64) -> Self {
+        // Une étendue négative est vide ; une étendue trop grande est bornée.
+        let size = |from: i64, to: i64| {
+            u32::try_from(to.saturating_sub(from).clamp(0, i64::from(u32::MAX))).unwrap_or(0)
+        };
+        match (i32::try_from(left), i32::try_from(top)) {
+            (Ok(x), Ok(y)) => Self {
+                x,
+                y,
+                w: size(left, right),
+                h: size(top, bottom),
+            },
+            _ => Self::default(),
+        }
+    }
+
+    /// La partie commune ; vide s'il n'y en a pas.
+    #[must_use]
+    pub fn intersect(&self, other: &Rect) -> Rect {
+        let rect = Self::from_edges(
+            i64::from(self.x).max(i64::from(other.x)),
+            i64::from(self.y).max(i64::from(other.y)),
+            self.right().min(other.right()),
+            self.bottom().min(other.bottom()),
+        );
+        if rect.is_empty() {
+            Rect::default()
+        } else {
+            rect
+        }
+    }
+
+    /// Le plus petit rectangle qui contient les deux ; un rectangle vide ne
+    /// compte pas.
+    #[must_use]
+    pub fn union(&self, other: &Rect) -> Rect {
+        if self.is_empty() {
+            return *other;
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        Self::from_edges(
+            i64::from(self.x).min(i64::from(other.x)),
+            i64::from(self.y).min(i64::from(other.y)),
+            self.right().max(other.right()),
+            self.bottom().max(other.bottom()),
+        )
+    }
+
+    /// `other` est tout entier dans ce rectangle.
+    #[must_use]
+    pub fn contains(&self, other: &Rect) -> bool {
+        other.is_empty() || self.intersect(other) == *other
+    }
+}
+
+/// Identifiant d'une surface : des pixels que la carte garde en texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SurfaceId(pub u32);
+
+/// Identifiant d'une couche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayerId(pub u32);
+
+/// Ce qui remplit une couche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    /// Une couleur prémultipliée.
+    Fill(u32),
+    /// Les pixels d'une surface, son coin haut gauche posé sur celui de la
+    /// couche, à l'échelle 1.
+    Surface(SurfaceId),
+}
+
+/// Une couche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layer {
+    /// Son identifiant, unique dans la scène.
+    pub id: LayerId,
+    /// Où elle est posée à l'écran.
+    pub rect: Rect,
+    /// Ce qui la remplit.
+    pub content: Content,
+    /// Opacité : 255, opaque.
+    pub opacity: u8,
+    /// Couche du système : toujours opaque (exigence OJ-7).
+    pub system: bool,
+}
+
+/// Refus de la scène.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneError {
+    /// Plus de [`MAX_LAYERS`] couches.
+    TooManyLayers,
+    /// Une couche porte déjà cet identifiant.
+    DuplicateLayer,
+    /// Aucune couche de cet identifiant.
+    UnknownLayer,
+    /// Une couche du système ne peut pas être translucide.
+    SystemLayerMustBeOpaque,
+    /// Une couleur dont un canal dépasse l'alpha.
+    NotPremultiplied,
+}
+
+/// Une couleur prémultipliée fois une opacité, arrondie au plus proche.
+#[must_use]
+pub fn scale(color: u32, opacity: u8) -> u32 {
+    let mut out = [0u8; 4];
+    for (o, c) in out.iter_mut().zip(color.to_le_bytes()) {
+        let product = u32::from(c)
+            .saturating_mul(u32::from(opacity))
+            .saturating_add(127);
+        *o = u8::try_from(product.checked_div(255).unwrap_or(0)).unwrap_or(u8::MAX);
+    }
+    u32::from_le_bytes(out)
+}
+
+fn premultiplied(color: u32) -> bool {
+    let [b, g, r, a] = color.to_le_bytes();
+    b <= a && g <= a && r <= a
+}
+
+/// D'où viennent les pixels d'un tirage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Une couleur prémultipliée, opacité de la couche déjà appliquée.
+    Fill(u32),
+    /// Une surface : le pixel (`x`, `y`) de la surface va au coin haut gauche
+    /// du rectangle de destination.
+    Surface {
+        /// La surface.
+        id: SurfaceId,
+        /// Colonne de départ dans la surface.
+        x: u32,
+        /// Ligne de départ dans la surface.
+        y: u32,
+        /// Opacité de la couche.
+        opacity: u8,
+    },
+}
+
+/// Un tirage : un rectangle de l'écran, déjà rogné à sa passe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Draw {
+    /// Destination à l'écran.
+    pub dst: Rect,
+    /// Source des pixels.
+    pub source: Source,
+}
+
+/// Une passe : une zone de l'écran recomposée depuis le fond.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pass {
+    /// La zone ; rien n'est écrit en dehors.
+    pub clip: Rect,
+    /// Couleur opaque dont la zone est d'abord remplie.
+    pub clear: u32,
+    /// Les tirages, de l'arrière vers l'avant.
+    pub draws: Vec<Draw>,
+}
+
+/// Une image à rendre. Sans passe : rien n'a changé, rien n'est à rendre.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Frame {
+    /// Les passes ; leurs zones peuvent se recouvrir sans dommage, chacune
+    /// repartant du fond.
+    pub passes: Vec<Pass>,
+}
+
+/// La scène.
+#[derive(Debug, Clone)]
+pub struct Scene {
+    screen: Rect,
+    background: u32,
+    layers: Vec<Layer>,
+    damage: Vec<Rect>,
+}
+
+impl Scene {
+    /// Une scène vide sur un écran de cette taille ; `background` est rendu
+    /// opaque (son alpha est forcé). Tout l'écran est à rendre.
+    #[must_use]
+    pub fn new(width: u32, height: u32, background: u32) -> Self {
+        let screen = Rect::new(0, 0, width, height);
+        let mut scene = Self {
+            screen,
+            background: background | 0xFF00_0000,
+            layers: Vec::new(),
+            damage: Vec::new(),
+        };
+        scene.mark(screen);
+        scene
+    }
+
+    /// L'écran.
+    #[must_use]
+    pub fn screen(&self) -> Rect {
+        self.screen
+    }
+
+    /// La couleur du fond.
+    #[must_use]
+    pub fn background(&self) -> u32 {
+        self.background
+    }
+
+    /// Les couches, de l'arrière vers l'avant.
+    #[must_use]
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    /// Quelque chose est à rendre.
+    #[must_use]
+    pub fn is_damaged(&self) -> bool {
+        !self.damage.is_empty()
+    }
+
+    /// Retient une zone abîmée (rognée à l'écran).
+    fn mark(&mut self, rect: Rect) {
+        let rect = rect.intersect(&self.screen);
+        if rect.is_empty() || self.damage.iter().any(|d| d.contains(&rect)) {
+            return;
+        }
+        self.damage.retain(|d| !rect.contains(d));
+        if self.damage.len() >= MAX_DAMAGE {
+            let all = self.damage.iter().fold(rect, |all, d| all.union(d));
+            self.damage.clear();
+            self.damage.push(all);
+        } else {
+            self.damage.push(rect);
+        }
+    }
+
+    fn check(layer: &Layer) -> Result<(), SceneError> {
+        if let Content::Fill(color) = layer.content
+            && !premultiplied(color)
+        {
+            return Err(SceneError::NotPremultiplied);
+        }
+        let translucent_fill = matches!(layer.content, Content::Fill(c) if c < 0xFF00_0000);
+        if layer.system && (layer.opacity != u8::MAX || translucent_fill) {
+            return Err(SceneError::SystemLayerMustBeOpaque);
+        }
+        Ok(())
+    }
+
+    fn position(&self, id: LayerId) -> Result<usize, SceneError> {
+        self.layers
+            .iter()
+            .position(|l| l.id == id)
+            .ok_or(SceneError::UnknownLayer)
+    }
+
+    /// Pose une couche devant toutes les autres.
+    pub fn push(&mut self, layer: Layer) -> Result<(), SceneError> {
+        Self::check(&layer)?;
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(SceneError::TooManyLayers);
+        }
+        if self.layers.iter().any(|l| l.id == layer.id) {
+            return Err(SceneError::DuplicateLayer);
+        }
+        self.layers.push(layer);
+        self.mark(layer.rect);
+        Ok(())
+    }
+
+    /// Retire une couche.
+    pub fn remove(&mut self, id: LayerId) -> Result<Layer, SceneError> {
+        let layer = self.layers.remove(self.position(id)?);
+        self.mark(layer.rect);
+        Ok(layer)
+    }
+
+    /// Change une couche en place ; rend l'ancienne. La zone d'avant et la
+    /// zone d'après sont abîmées si quelque chose a changé.
+    fn update(
+        &mut self,
+        id: LayerId,
+        change: impl FnOnce(&mut Layer),
+    ) -> Result<Layer, SceneError> {
+        let position = self.position(id)?;
+        let slot = self
+            .layers
+            .get_mut(position)
+            .ok_or(SceneError::UnknownLayer)?;
+        let before = *slot;
+        let mut after = before;
+        change(&mut after);
+        Self::check(&after)?;
+        *slot = after;
+        if after != before {
+            self.mark(before.rect);
+            self.mark(after.rect);
+        }
+        Ok(before)
+    }
+
+    /// Déplace ou redimensionne une couche.
+    pub fn set_rect(&mut self, id: LayerId, rect: Rect) -> Result<(), SceneError> {
+        self.update(id, |layer| layer.rect = rect).map(|_| ())
+    }
+
+    /// Change l'opacité d'une couche ; refusé pour une couche du système.
+    pub fn set_opacity(&mut self, id: LayerId, opacity: u8) -> Result<(), SceneError> {
+        self.update(id, |layer| layer.opacity = opacity).map(|_| ())
+    }
+
+    /// Change ce qui remplit une couche.
+    pub fn set_content(&mut self, id: LayerId, content: Content) -> Result<(), SceneError> {
+        self.update(id, |layer| layer.content = content).map(|_| ())
+    }
+
+    /// Passe une couche devant toutes les autres.
+    pub fn raise(&mut self, id: LayerId) -> Result<(), SceneError> {
+        let position = self.position(id)?;
+        if position.checked_add(1) == Some(self.layers.len()) {
+            return Ok(());
+        }
+        let layer = self.layers.remove(position);
+        self.layers.push(layer);
+        self.mark(layer.rect);
+        Ok(())
+    }
+
+    /// Les pixels d'une couche ont changé dans `rect`, donné dans le repère
+    /// de la couche.
+    pub fn damage(&mut self, id: LayerId, rect: Rect) -> Result<(), SceneError> {
+        let layer = *self
+            .layers
+            .get(self.position(id)?)
+            .ok_or(SceneError::UnknownLayer)?;
+        let moved = Rect::from_edges(
+            i64::from(layer.rect.x).saturating_add(i64::from(rect.x)),
+            i64::from(layer.rect.y).saturating_add(i64::from(rect.y)),
+            i64::from(layer.rect.x).saturating_add(rect.right()),
+            i64::from(layer.rect.y).saturating_add(rect.bottom()),
+        );
+        self.mark(moved.intersect(&layer.rect));
+        Ok(())
+    }
+
+    /// L'image à rendre : une passe par zone abîmée, puis plus rien n'est
+    /// abîmé. Sans zone abîmée, l'image est vide.
+    pub fn frame(&mut self) -> Frame {
+        let damage = core::mem::take(&mut self.damage);
+        let passes = damage
+            .into_iter()
+            .map(|clip| Pass {
+                clip,
+                clear: self.background,
+                draws: self.draws(&clip),
+            })
+            .collect();
+        Frame { passes }
+    }
+
+    fn draws(&self, clip: &Rect) -> Vec<Draw> {
+        let mut draws = Vec::new();
+        for layer in &self.layers {
+            let dst = layer.rect.intersect(clip);
+            if dst.is_empty() || layer.opacity == 0 {
+                continue;
+            }
+            // Le rectangle rogné est dans la couche : les écarts sont positifs.
+            let offset = |from: i32, to: i32| {
+                u32::try_from(i64::from(to).saturating_sub(i64::from(from))).unwrap_or(0)
+            };
+            let source = match layer.content {
+                Content::Fill(color) => Source::Fill(scale(color, layer.opacity)),
+                Content::Surface(id) => Source::Surface {
+                    id,
+                    x: offset(layer.rect.x, dst.x),
+                    y: offset(layer.rect.y, dst.y),
+                    opacity: layer.opacity,
+                },
+            };
+            draws.push(Draw { dst, source });
+        }
+        draws
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn fill(id: u32, rect: Rect, color: u32) -> Layer {
+        Layer {
+            id: LayerId(id),
+            rect,
+            content: Content::Fill(color),
+            opacity: 255,
+            system: false,
+        }
+    }
+
+    #[test]
+    fn rectangles_intersect_and_unite_without_overflow() {
+        let a = Rect::new(-5, -5, 10, 10);
+        let b = Rect::new(0, 0, 10, 10);
+        assert_eq!(a.intersect(&b), Rect::new(0, 0, 5, 5));
+        assert_eq!(a.union(&b), Rect::new(-5, -5, 15, 15));
+        assert_eq!(a.intersect(&Rect::new(5, 0, 3, 3)), Rect::default());
+        assert_eq!(a.union(&Rect::default()), a);
+        assert_eq!(Rect::default().union(&a), a);
+        assert!(b.contains(&Rect::new(2, 2, 8, 8)) && !b.contains(&Rect::new(2, 2, 9, 8)));
+        // Aux bords de ce que les entiers savent dire.
+        let far = Rect::new(i32::MAX, i32::MAX, u32::MAX, u32::MAX);
+        assert_eq!(far.right(), i64::from(i32::MAX) + i64::from(u32::MAX));
+        assert_eq!(
+            far.intersect(&Rect::new(i32::MIN, i32::MIN, u32::MAX, u32::MAX)),
+            Rect::default()
+        );
+        assert_eq!(far.intersect(&far), far);
+        let wide = Rect::new(i32::MIN, 0, u32::MAX, 1).union(&Rect::new(i32::MAX, 0, 1, 1));
+        assert_eq!((wide.x, wide.w), (i32::MIN, u32::MAX));
+    }
+
+    #[test]
+    fn colours_scale_with_rounding() {
+        assert_eq!(scale(0xFF80_4020, 255), 0xFF80_4020);
+        assert_eq!(scale(0xFF80_4020, 0), 0);
+        // 255 × 128 / 255 = 128 ; 0x80 × 128 / 255 = 64,25 → 64 ; 0x40 → 32,1 → 32 ; 0x20 → 16,06 → 16.
+        assert_eq!(scale(0xFF80_4020, 128), 0x8040_2010);
+        // 3 × 128 / 255 = 1,506 → 2 : arrondi au plus proche, pas tronqué.
+        assert_eq!(scale(0x0000_0003, 128), 0x0000_0002);
+    }
+
+    #[test]
+    fn a_new_scene_is_wholly_damaged_then_at_rest() {
+        let mut scene = Scene::new(100, 50, 0x0012_3456);
+        assert_eq!(scene.background(), 0xFF12_3456);
+        assert!(scene.is_damaged());
+        let frame = scene.frame();
+        assert_eq!(
+            frame.passes,
+            vec![Pass {
+                clip: Rect::new(0, 0, 100, 50),
+                clear: 0xFF12_3456,
+                draws: vec![]
+            }]
+        );
+        // Au repos : une image vide, donc aucun rendu.
+        assert!(!scene.is_damaged());
+        assert_eq!(scene.frame(), Frame::default());
+    }
+
+    #[test]
+    fn draws_are_clipped_to_their_pass_and_ordered_back_to_front() {
+        let mut scene = Scene::new(100, 100, 0);
+        scene.frame();
+        scene
+            .push(fill(1, Rect::new(10, 10, 30, 30), 0xFF00_00FF))
+            .unwrap();
+        scene
+            .push(Layer {
+                id: LayerId(2),
+                rect: Rect::new(-10, 20, 30, 200),
+                content: Content::Surface(SurfaceId(7)),
+                opacity: 128,
+                system: false,
+            })
+            .unwrap();
+        let frame = scene.frame();
+        // Deux zones : la première couche, puis la seconde rognée à l'écran.
+        assert_eq!(frame.passes.len(), 2);
+        let second = &frame.passes[1];
+        assert_eq!(second.clip, Rect::new(0, 20, 20, 80));
+        assert_eq!(
+            second.draws,
+            vec![
+                Draw {
+                    dst: Rect::new(10, 20, 10, 20),
+                    source: Source::Fill(0xFF00_00FF)
+                },
+                Draw {
+                    dst: Rect::new(0, 20, 20, 80),
+                    // La couche commence à −10 : son pixel 10 est au bord de l'écran.
+                    source: Source::Surface {
+                        id: SurfaceId(7),
+                        x: 10,
+                        y: 0,
+                        opacity: 128
+                    },
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_a_layer_damages_where_it_was_and_where_it_is() {
+        let mut scene = Scene::new(100, 100, 0);
+        scene
+            .push(fill(1, Rect::new(0, 0, 10, 10), 0xFF11_1111))
+            .unwrap();
+        scene.frame();
+        scene
+            .set_rect(LayerId(1), Rect::new(50, 50, 10, 10))
+            .unwrap();
+        let clips: Vec<Rect> = scene.frame().passes.iter().map(|p| p.clip).collect();
+        assert_eq!(clips, [Rect::new(0, 0, 10, 10), Rect::new(50, 50, 10, 10)]);
+        // Le même rectangle : rien n'a changé, rien n'est abîmé.
+        scene
+            .set_rect(LayerId(1), Rect::new(50, 50, 10, 10))
+            .unwrap();
+        assert!(!scene.is_damaged());
+        // Une zone de la couche, dans son repère, rognée à la couche.
+        scene.damage(LayerId(1), Rect::new(8, -4, 10, 10)).unwrap();
+        assert_eq!(scene.frame().passes[0].clip, Rect::new(58, 50, 2, 6));
+        // Hors de l'écran : rien.
+        scene
+            .set_rect(LayerId(1), Rect::new(500, 500, 10, 10))
+            .unwrap();
+        scene.frame();
+        scene.damage(LayerId(1), Rect::new(0, 0, 10, 10)).unwrap();
+        assert!(!scene.is_damaged());
+    }
+
+    #[test]
+    fn order_changes_damage_and_removal_too() {
+        let mut scene = Scene::new(100, 100, 0);
+        scene
+            .push(fill(1, Rect::new(0, 0, 10, 10), 0xFF11_1111))
+            .unwrap();
+        scene
+            .push(fill(2, Rect::new(5, 5, 10, 10), 0xFF22_2222))
+            .unwrap();
+        scene.frame();
+        scene.raise(LayerId(2)).unwrap();
+        assert!(!scene.is_damaged(), "déjà devant");
+        scene.raise(LayerId(1)).unwrap();
+        assert_eq!(scene.layers().last().unwrap().id, LayerId(1));
+        assert_eq!(scene.frame().passes[0].clip, Rect::new(0, 0, 10, 10));
+        assert_eq!(scene.remove(LayerId(2)).unwrap().id, LayerId(2));
+        assert_eq!(scene.frame().passes[0].clip, Rect::new(5, 5, 10, 10));
+        assert_eq!(scene.remove(LayerId(2)), Err(SceneError::UnknownLayer));
+        assert_eq!(scene.raise(LayerId(9)), Err(SceneError::UnknownLayer));
+        assert_eq!(
+            scene.set_opacity(LayerId(9), 1),
+            Err(SceneError::UnknownLayer)
+        );
+        assert_eq!(
+            scene.damage(LayerId(9), Rect::default()),
+            Err(SceneError::UnknownLayer)
+        );
+    }
+
+    #[test]
+    fn many_damaged_zones_collapse_into_their_bounding_box() {
+        let mut scene = Scene::new(1000, 10, 0);
+        scene.frame();
+        for i in 0..=MAX_DAMAGE {
+            let x = i32::try_from(i).unwrap() * 20;
+            scene
+                .push(fill(
+                    u32::try_from(i).unwrap(),
+                    Rect::new(x, 0, 5, 5),
+                    0xFF00_0000,
+                ))
+                .unwrap();
+        }
+        let frame = scene.frame();
+        assert_eq!(frame.passes.len(), 1);
+        assert_eq!(frame.passes[0].clip, Rect::new(0, 0, 325, 5));
+        assert_eq!(frame.passes[0].draws.len(), MAX_DAMAGE + 1);
+        // Une zone déjà couverte n'est pas retenue deux fois ; une zone qui
+        // en couvre d'autres les remplace.
+        scene.set_opacity(LayerId(0), 200).unwrap();
+        scene.set_opacity(LayerId(0), 100).unwrap();
+        assert_eq!(scene.frame().passes.len(), 1);
+        scene.set_opacity(LayerId(0), 50).unwrap();
+        scene.set_rect(LayerId(1), Rect::new(0, 0, 900, 9)).unwrap();
+        assert_eq!(scene.frame().passes.len(), 1);
+    }
+
+    #[test]
+    fn the_rules_of_the_scene_are_enforced() {
+        let mut scene = Scene::new(10, 10, 0);
+        let rect = Rect::new(0, 0, 1, 1);
+        // Couleur non prémultipliée : un canal dépasse l'alpha.
+        assert_eq!(
+            scene.push(fill(1, rect, 0x80FF_0000)),
+            Err(SceneError::NotPremultiplied)
+        );
+        // Couche du système : ni opacité réduite, ni aplat translucide.
+        let system = Layer {
+            system: true,
+            ..fill(1, rect, 0xFF00_0000)
+        };
+        assert_eq!(
+            scene.push(Layer {
+                opacity: 254,
+                ..system
+            }),
+            Err(SceneError::SystemLayerMustBeOpaque)
+        );
+        assert_eq!(
+            scene.push(Layer {
+                content: Content::Fill(0x8000_0000),
+                ..system
+            }),
+            Err(SceneError::SystemLayerMustBeOpaque)
+        );
+        scene.push(system).unwrap();
+        scene.frame();
+        assert_eq!(
+            scene.set_opacity(LayerId(1), 10),
+            Err(SceneError::SystemLayerMustBeOpaque)
+        );
+        assert_eq!(
+            scene.set_content(LayerId(1), Content::Fill(0x1000_0000)),
+            Err(SceneError::SystemLayerMustBeOpaque)
+        );
+        // Un changement refusé ne change rien et n'abîme rien.
+        assert_eq!(scene.layers()[0], system);
+        assert!(!scene.is_damaged());
+        assert_eq!(scene.push(system), Err(SceneError::DuplicateLayer));
+        for i in 2..=u32::try_from(MAX_LAYERS).unwrap() {
+            scene.push(fill(i, rect, 0xFF00_0000)).unwrap();
+        }
+        assert_eq!(
+            scene.push(fill(999, rect, 0xFF00_0000)),
+            Err(SceneError::TooManyLayers)
+        );
+        // Une couche d'opacité nulle ne donne aucun tirage.
+        let mut scene = Scene::new(10, 10, 0);
+        scene
+            .push(Layer {
+                opacity: 0,
+                ..fill(1, rect, 0xFF00_0000)
+            })
+            .unwrap();
+        assert!(scene.frame().passes[0].draws.is_empty());
+    }
+}

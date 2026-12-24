@@ -13,11 +13,14 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.2.0** — deux jalons : l'encodage Venus du sous-ensemble de
+**État : 0.3.0** — trois jalons : l'encodage Venus du sous-ensemble de
 Vulkan dont Opale a besoin, engendré depuis les registres XML par liste
 blanche et comparé octet par octet à des flux de référence ; l'assembleur
 SPIR-V maison et les quatre premiers nuanceurs, validés par un lecteur
-indépendant. Rien ne tourne encore sur Silex ; ce dépôt n'est pas publié.
+indépendant ; la scène, le planificateur derrière le trait `Carte` et la
+carte logicielle de référence, identique au pixel à une composition simple.
+Rien ne tourne encore sur Silex ni sur une carte réelle ; ce dépôt n'est pas
+publié.
 
 La conception complète (état des lieux, protocole Venus, architecture,
 jalons O0 à O7, carte Intel) est dans le dépôt de l'assemblage :
@@ -55,6 +58,8 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 |---|---|---|
 | `crates/opale-vk` | sous-ensemble de Vulkan : types, structures, une fonction d'encodage par commande, le décodage des réponses. Source **engendré** (`src/genere.rs`), plus le flux écrit à la main (`src/cs.rs`). Aucune allocation | oui |
 | `crates/opale-nuanceur` | nuanceurs : représentation typée et bornée (`Shader`, `Node`), son jugement (`check`), l'émetteur SPIR-V (`spirv::emit`), les nuanceurs du produit et leurs modules commités (`spv/`). Aucune allocation | oui |
+| `crates/opale-scene` | la scène retenue : couches, opacité, zones abîmées ; rend par image une liste de passes et de tirages qui ne sait rien de la carte. `alloc` | oui |
+| `crates/opale-rendu` | le planificateur (`render`) derrière le trait `Carte`, la liste fermée des tirages (`Aplat`, `Couche`), et `FausseCarte`, la carte logicielle de référence. `alloc` | oui |
 | `outils/opale-gen` | générateur d'`opale-vk` : lecteur XML minimal, registre, émission. Hôte, aucune dépendance | non |
 | `tiers/venus/` | les trois registres XML, copiés de venus-protocol à une révision épinglée, avec leurs avis de licence (`PROVENANCE.md`, `SHA256SUMS`) | — |
 
@@ -151,6 +156,45 @@ l'ensemble 1) au lieu d'un échantillonneur combiné. Le lecteur SPIR-V de
 `naga` ne lit pas les échantillonneurs combinés ; et la séparation sert la
 règle de la conception (au plus proche au repos, bilinéaire pendant une
 transition) : on change d'échantillonneur sans toucher aux textures.
+
+## Scène, planificateur et carte de référence
+
+`opale_scene::Scene` retient des couches posées de l'arrière vers l'avant
+(un rectangle, un aplat ou une surface, une opacité) et ce qui a changé.
+`Scene::frame` rend une passe par zone abîmée — la zone repart du fond, puis
+reçoit les tirages des couches qui la touchent, rognés — et l'oublie. Au
+repos l'image est vide et `opale_rendu::render` **n'appelle pas la carte** :
+aucun rendu, aucun réveil.
+
+`render` ne croit pas la scène sur parole : une passe hors de l'écran ou un
+tirage hors de sa passe font refuser l'image entière avant le premier appel
+à la carte ; une surface inconnue ou plus petite que sa couche ne donne que
+ce qu'elle a, jamais des pixels pris hors d'elle.
+
+Le trait `Carte` est tout ce qu'Opale demande à une carte : garder des
+surfaces, ouvrir une passe sur une zone, y jouer des tirages d'une liste
+fermée, montrer l'image. `FausseCarte` le réalise en entiers (couleurs
+prémultipliées, « source par-dessus », arrondi au plus proche) et refuse
+tout appel hors de son moment ou hors bornes.
+
+Bornes : 64 couches, 16 zones abîmées (au-delà, fondues dans leur rectangle
+englobant), 64 surfaces, 8 192 pixels de côté.
+
+Preuve : sur 300 scènes au hasard de 60 pas chacune (couches posées,
+déplacées, retirées, passées devant, opacité et contenu changés, surfaces
+redessinées, surfaces absentes ou trop petites, pas sans changement), l'écran
+de `FausseCarte`, rendu par les seules zones abîmées, est comparé après
+chaque pas à une composition simple de toute la scène, écrite à part dans
+l'essai (pour chaque pixel : le fond, puis chaque couche). Identique au
+pixel. Quatre défauts glissés à la main (ancienne place d'une couche déplacée
+non abîmée, arrondi du mélange faussé, décalage de la source d'une couche
+rognée oublié, passage devant qui n'abîme rien) font chacun échouer
+l'essai ; ce contrôle par défauts glissés a été fait une fois, à la main, il
+n'est pas dans la porte.
+
+Ce jalon ne porte que la composition sans effet : ni transition, ni
+matériau, ni rognage à pans, ni mise à l'échelle, ni plusieurs écrans. Le
+trait `Carte` n'a pas encore de réalisation Vulkan.
 
 ## Vérifier
 

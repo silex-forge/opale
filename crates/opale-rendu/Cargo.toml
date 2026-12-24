@@ -1,0 +1,15 @@
+[package]
+name = "opale-rendu"
+description = "Planificateur de rendu d'Opale derrière le trait Carte, et carte logicielle de référence."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+opale-scene.workspace = true
