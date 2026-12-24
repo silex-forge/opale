@@ -13,14 +13,14 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.3.0** — trois jalons : l'encodage Venus du sous-ensemble de
-Vulkan dont Opale a besoin, engendré depuis les registres XML par liste
-blanche et comparé octet par octet à des flux de référence ; l'assembleur
-SPIR-V maison et les quatre premiers nuanceurs, validés par un lecteur
-indépendant ; la scène, le planificateur derrière le trait `Carte` et la
-carte logicielle de référence, identique au pixel à une composition simple.
-Rien ne tourne encore sur Silex ni sur une carte réelle ; ce dépôt n'est pas
-publié.
+**État : 0.4.0** — quatre jalons, dont la première preuve de bout en bout :
+un triangle rendu par la carte de la machine à travers Venus, relu, et
+identique au pixel à sa référence (voir « Le banc »). Avant lui : l'encodage
+Venus engendré depuis les registres XML ; l'assembleur SPIR-V maison et
+quatre nuanceurs ; la scène, le planificateur derrière le trait `Carte` et la
+carte logicielle de référence. Rien ne tourne encore sur Silex : le banc est
+un outil de l'hôte, et le planificateur n'est pas encore relié à une carte
+réelle. Ce dépôt n'est pas publié.
 
 La conception complète (état des lieux, protocole Venus, architecture,
 jalons O0 à O7, carte Intel) est dans le dépôt de l'assemblage :
@@ -60,6 +60,8 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 | `crates/opale-nuanceur` | nuanceurs : représentation typée et bornée (`Shader`, `Node`), son jugement (`check`), l'émetteur SPIR-V (`spirv::emit`), les nuanceurs du produit et leurs modules commités (`spv/`). Aucune allocation | oui |
 | `crates/opale-scene` | la scène retenue : couches, opacité, zones abîmées ; rend par image une liste de passes et de tirages qui ne sait rien de la carte. `alloc` | oui |
 | `crates/opale-rendu` | le planificateur (`render`) derrière le trait `Carte`, la liste fermée des tirages (`Aplat`, `Couche`), et `FausseCarte`, la carte logicielle de référence. `alloc` | oui |
+| `crates/opale-venus` | transport de Venus : jeu de capacités jugé (`capset`), anneau de commandes en mémoire partagée face à un hôte hostile (`ring`), derrière le trait `Shared`. Aucune allocation, aucun `unsafe` | oui |
+| `outils/opale-banc` | banc de l'hôte : protocole vtest, session Venus, premier triangle. `std` et `libc` ; le seul `unsafe` du dépôt, dans son module `sys` | non |
 | `outils/opale-gen` | générateur d'`opale-vk` : lecteur XML minimal, registre, émission. Hôte, aucune dépendance | non |
 | `tiers/venus/` | les trois registres XML, copiés de venus-protocol à une révision épinglée, avec leurs avis de licence (`PROVENANCE.md`, `SHA256SUMS`) | — |
 
@@ -196,10 +198,96 @@ Ce jalon ne porte que la composition sans effet : ni transition, ni
 matériau, ni rognage à pans, ni mise à l'échelle, ni plusieurs écrans. Le
 trait `Carte` n'a pas encore de réalisation Vulkan.
 
+## Le transport : `opale-venus`
+
+`capset::Capset::parse` lit les 160 octets que l'hôte annonce et refuse,
+avant toute commande, ce qu'Opale ne sait pas servir : format de fil autre
+que 1, pas de mémoire partagée, mode « mémoire de l'invité ».
+
+`ring::Ring` est l'anneau de commandes (disposition de Mesa : `head` à 0,
+`tail` à 64, `status` à 128, tampon à 192). Opale écrit ses commandes et
+avance `tail` ; l'hôte avance `head`. `head` et `status` sont hostiles :
+`head` ne recule jamais et ne dépasse jamais `tail`, sinon l'anneau est
+refusé pour de bon (`Hostile`) ; `STATUS_FATAL` est dit (`Fatal`). L'anneau
+ne boucle jamais de lui-même : attendre de la place ou une exécution est
+l'affaire de l'appelant, qui borne son attente. La mémoire est derrière le
+trait `Shared` (mots atomiques, copies bornées) : la crate n'a pas d'`unsafe`
+et s'essaie sur une mémoire d'essai où l'« hôte » ment à volonté.
+
+Limites : une commande ne dépasse pas la moitié du tampon (pas de
+téléversement par `vkExecuteCommandStreamsMESA`) ; la surveillance de
+l'anneau (`VkRingMonitorInfoMESA`) n'est pas demandée.
+
+## Le banc : premier triangle sur la carte de la machine
+
+```
+./check.sh --carte                         # la porte, puis le banc
+cargo run -p opale-banc -- triangle        # le banc seul
+```
+
+`opale-banc` lance un `virgl_test_server --venus` à lui (prise et journal
+dans `target/opale-banc/`, arrêté à la fin ; pas de `sudo`), lui parle le
+protocole vtest, et joue ce que jouera `opaled` : jeu de capacités, contexte
+Venus, anneau et zone de réponse en mémoire partagée, puis instance, carte,
+périphérique, image de 256 × 256 en `B8G8R8A8_UNORM`, passe de rendu,
+nuanceurs `sommet-triangle` et `fragment-aplat` d'`opale-nuanceur`, pipeline
+au mélange prémultiplié, tirage, copie vers un tampon dont la mémoire est
+projetée chez le client, attente bornée de la barrière, relecture.
+
+**Ce qui est prouvé** (le 2026-12-24, sur l'hôte de développement : Mesa
+26.3.2, carte Intel intégrée « Intel(R) Graphics (ARL) », virglrenderer
+1.3.0, vtest version 4, protocole Venus 3) :
+
+- les 72 commandes Venus encodées par `opale-vk` et portées par l'anneau
+  d'`opale-venus` sont acceptées et exécutées par le décodeur Venus réel de
+  l'hôte (`virgl_render_server`), et ses réponses sont lues par les
+  décodeurs engendrés ;
+- les deux modules SPIR-V émis par `opale-nuanceur` sont acceptés par un
+  pilote Vulkan réel et calculent ce que leur description dit (trois
+  sommets choisis par leur rang, couleur lue à l'octet 32 du bloc de
+  constantes poussées) ;
+- l'image relue est **identique au pixel** (65 536 pixels) à une référence
+  calculée : fond `ff336699`, 8 192 pixels de triangle `ffff8000`. Aucun
+  centre de pixel n'est sur une arête et les couleurs sont exactes sur
+  8 bits (deux essais le vérifient) : la comparaison exacte est légitime ;
+- le banc voit ce qu'il doit voir quand cela va mal, vérifié une fois à la
+  main : sans `vkCmdDraw`, 8 192 pixels diffèrent ; sans la copie, le motif
+  `5a5a5a5a` posé avant le rendu est relu ; avec un pipeline inconnu, l'hôte
+  met l'anneau en état `FATAL`, le banc le dit et cite le journal du serveur
+  (« failed to look up object »).
+
+**Ce qui n'est pas prouvé** :
+
+- rien sur Silex : vtest tient la place de virtio-gpu, de Quartz et du
+  noyau ; le transport réel (`quartz-gpud`, fenêtre de l'hôte) n'existe pas ;
+- `sommet-quad` et `fragment-couche` n'ont pas été joués sur la carte
+  (validés seulement par `naga` et `spirv-val`) : ni texture, ni
+  échantillonneur, ni jeu de descripteurs, ni téléversement ;
+- le trait `Carte` n'a pas de réalisation Vulkan : le planificateur et la
+  scène ne sont pas reliés au banc ;
+- la présentation (balayage), la cadence, la durée d'une image ;
+- l'anneau plein, le tour des positions et l'hôte menteur ne sont vus que
+  par les essais unitaires, pas contre le serveur réel ;
+- une seule machine, une seule carte, un seul pilote ; l'essai n'est pas
+  joué par l'intégration continue (il lui faut une carte) ;
+- les objets Vulkan ne sont pas détruits un à un : le contexte est fermé
+  d'un coup, et le serveur le remarque dans son journal.
+
+Tout ce qui vient du serveur est jugé : numéro et longueur de chaque
+réponse vtest, capset d'au plus 1 Kio, un descripteur et un seul par
+mémoire (les autres sont fermés), taille du fichier vérifiée avant sa
+projection, réponses Venus copiées hors de la mémoire partagée avant d'être
+décodées, comptes annoncés bornés (8 cartes, 16 familles de files, 64 Mio
+par allocation), attentes bornées (10 s par lecture, 60 s par commande,
+30 s pour la barrière). Limite dite : un serveur qui rétrécirait un fichier
+déjà projeté tuerait l'outil (SIGBUS) ; sur Silex la mémoire partagée vient
+du noyau.
+
 ## Vérifier
 
 ```
 ./check.sh            # tout ce qui ne demande pas de carte
+./check.sh --carte    # en plus : le banc, sur la carte de l'hôte
 ```
 
 Sommes des fichiers tiers, format, dépendances (rien de tiers dans le

@@ -1,0 +1,23 @@
+[package]
+name = "opale-banc"
+description = "Outil de l'hôte : joue des commandes Venus d'Opale sur la carte de la machine, par le protocole vtest de virglrenderer. Jamais livré."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Outil de l'hôte : `std`, et `libc` pour recevoir un descripteur et projeter
+# une mémoire (décision provisoire Q3 : `libc` admise ici seulement, jamais
+# dans ce qui tourne sur Silex). `unsafe` est refusé partout sauf dans le
+# module `sys`, qui le dit.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[dependencies]
+libc = "0.2"
+opale-nuanceur.workspace = true
+opale-venus.workspace = true
+opale-vk.workspace = true

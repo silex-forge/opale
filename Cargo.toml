@@ -8,12 +8,14 @@ members = [
     "crates/opale-nuanceur",
     "crates/opale-rendu",
     "crates/opale-scene",
+    "crates/opale-venus",
     "crates/opale-vk",
+    "outils/opale-banc",
     "outils/opale-gen",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"
@@ -25,6 +27,7 @@ publish = false
 opale-nuanceur = { path = "crates/opale-nuanceur" }
 opale-rendu = { path = "crates/opale-rendu" }
 opale-scene = { path = "crates/opale-scene" }
+opale-venus = { path = "crates/opale-venus" }
 opale-vk = { path = "crates/opale-vk" }
 
 # Lints du produit, les mêmes que Grès : `unsafe_code` refusé partout, et

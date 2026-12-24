@@ -63,6 +63,13 @@ for crate in "${PRODUCT[@]}"; do
     fi
 done
 
+step "unsafe : nulle part hors de outils/opale-banc/src/sys.rs"
+if grep -rlw --include='*.rs' 'unsafe' crates outils | grep -v '^outils/opale-banc/src/sys.rs$' \
+    | xargs -r grep -nw 'unsafe' | grep -v 'unsafe_code'; then
+    echo "ÉCHEC : unsafe hors du module sys du banc" >&2
+    exit 1
+fi
+
 step "clippy (-D warnings, toutes cibles)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 

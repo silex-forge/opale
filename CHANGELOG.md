@@ -1,5 +1,40 @@
 # Journal des versions d'Opale
 
+## 0.4.0 — 2026-12-24 · « Le premier triangle »
+
+Quatrième jalon : la première preuve de bout en bout, sur la carte de la
+machine de développement.
+
+- **`opale-venus`** (`no_std`, sans `unsafe`, sans allocation) : le jeu de
+  capacités de Venus lu et jugé (`Capset::parse`) ; l'anneau de commandes
+  (`Ring`) derrière le trait de mémoire partagée `Shared`, qui refuse pour
+  de bon un hôte dont `head` recule ou dépasse `tail`, dit `STATUS_FATAL`,
+  et ne boucle jamais de lui-même.
+- **`outils/opale-banc`** (hôte ; `std` et `libc`, décision provisoire Q3) :
+  lance son `virgl_test_server --venus`, parle le protocole vtest
+  (version 4), ouvre une session Venus sur l'anneau, rend un triangle avec
+  les nuanceurs d'Opale, le relit par une mémoire projetée et le compare à
+  une référence calculée. `./check.sh --carte` le joue.
+- **Prouvé** sur l'hôte (Mesa 26.3.2, carte Intel intégrée, virglrenderer
+  1.3.0) : 72 commandes Venus exécutées par le décodeur réel, deux modules
+  SPIR-V d'Opale acceptés par un pilote réel, image de 256 × 256 identique
+  au pixel à la référence.
+- **Contrôles faits une fois à la main** : sans tirage, 8 192 pixels
+  diffèrent ; sans copie, le motif posé avant le rendu est relu ; un
+  pipeline inconnu met l'anneau en état `FATAL`, dit avec le journal du
+  serveur.
+- **Hostile et borné** : réponses vtest jugées (numéro, longueur), un seul
+  descripteur par mémoire, taille vérifiée avant projection, réponses Venus
+  copiées avant décodage, comptes et attentes bornés. Le seul `unsafe` du
+  dépôt est dans `outils/opale-banc/src/sys.rs` (réception d'un descripteur,
+  projection), chaque bloc justifié.
+- **Non prouvé** : rien sur Silex ; textures, échantillonneurs et
+  descripteurs ; présentation et cadence ; le trait `Carte` sur une carte
+  réelle. Détail au README.
+- Écarts : une commande ne dépasse pas la moitié de l'anneau ; la
+  surveillance de l'anneau n'est pas demandée ; la barrière est lue par
+  `vkGetFenceStatus` (l'hôte refuse les attentes bloquantes).
+
 ## 0.3.0 — 2026-12-24 · « Le plan »
 
 Troisième jalon : la scène, le planificateur et la carte de référence.

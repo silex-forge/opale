@@ -147,6 +147,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -213,30 +219,44 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opale-banc"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "opale-nuanceur",
+ "opale-venus",
+ "opale-vk",
+]
+
+[[package]]
 name = "opale-gen"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "opale-nuanceur"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "naga",
 ]
 
 [[package]]
 name = "opale-rendu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "opale-scene",
 ]
 
 [[package]]
 name = "opale-scene"
-version = "0.3.0"
+version = "0.4.0"
+
+[[package]]
+name = "opale-venus"
+version = "0.4.0"
 
 [[package]]
 name = "opale-vk"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "petgraph"
