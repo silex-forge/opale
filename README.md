@@ -1028,6 +1028,14 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   l'anneau (`vkCreateRingMESA`) et ses réveils passent par un message au
   pilote ; toutes les autres commandes sont écrites dans un anneau de
   128 Kio, dans un blob que l'hôte lit directement (`porteur`).
+- **Rien n'attend hors de l'anneau.** Le pilote ne répond à une soumission
+  qu'une fois ses octets exécutés, et ferme la session après une seconde :
+  un contexte occupé retiendrait, à la création suivante, toute la file de
+  la carte virtuelle, l'écran avec (mesuré, scénario `gpu-opale-retenu`).
+- **La fenêtre d'une session** (256 Mio sur le banc) se range une fois :
+  tant qu'un blob vit, et l'anneau vit toujours, les plages des blobs
+  détruits ne reviennent pas. Au-delà, le pilote répond
+  `STATUS_WINDOW` : il faut rouvrir une session.
 - **Tout est jugé** : taille exacte et droits de chaque poignée de blob,
   taille et droits de la mémoire du client, états et délais du pilote. Un
   refus est rendu à qui a demandé l'image ; il ne tue pas le service.

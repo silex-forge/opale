@@ -40,7 +40,10 @@ pub trait Pilote {
     /// ou ne répond pas dans son délai.
     fn create(&mut self, bytes: u64, blob: u64) -> Option<(u32, Self::Memory)>;
     /// Relaie une commande au contexte de rendu, hors de l'anneau :
-    /// [`SUBMIT_MAX`] octets au plus, par mots entiers.
+    /// [`SUBMIT_MAX`] octets au plus, par mots entiers. Le pilote ne dit
+    /// l'issue qu'une fois la commande **exécutée** par l'hôte, et ferme la
+    /// session au-delà d'une seconde : rien de ce qui attend ne passe par
+    /// ici, une attente se met dans l'anneau.
     fn submit(&mut self, command: &[u8]) -> Option<()>;
     /// L'heure, en microsecondes depuis un instant quelconque.
     fn now(&mut self) -> u64;

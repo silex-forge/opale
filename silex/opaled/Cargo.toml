@@ -14,6 +14,12 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# Pour le scénario `gpu-opale-bloque` du banc de Quartz : après l'image, il
+# soumet hors de l'anneau une commande Venus qui attend chez l'hôte
+# (`vkWaitRingSeqnoMESA` sur un numéro jamais atteint). Jamais livré.
+essai-bloque = []
+
 [dependencies]
 opale-rendu = { path = "../../crates/opale-rendu" }
 opale-silex = { path = "../../crates/opale-silex" }

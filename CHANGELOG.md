@@ -1,5 +1,19 @@
 # Journal des versions d'Opale
 
+## 0.8.1 — 2026-12-25 · « La commande qui attend »
+
+- **Binaires d'essai** (`OPALE_ESSAI=bloque silex/construire.sh`) pour les
+  scénarios `gpu-opale-bloque` et `gpu-opale-retenu` du banc de Quartz :
+  son image rendue, `opaled` soumet hors de l'anneau une vraie attente
+  Venus (`vkWaitForFences`, trois secondes) puis demande un blob ;
+  `opale-presente` présente l'écran sans relâche et dit l'appel le plus
+  lent. Les deux portent la marque `QUARTZ-TEST-BUILD`. Les binaires livrés
+  ne changent pas.
+- **Mesuré** : l'attente retient QEMU entier trois secondes à la création
+  de blob suivante, et tuait le pilote graphique ; corrigé dans Quartz.
+- **Contrat écrit** (`Pilote::submit`, README) : rien de ce qui attend ne
+  se soumet hors de l'anneau ; une session range une fois la fenêtre.
+
 ## 0.8.0 — 2026-12-24 · « La première image »
 
 Opale rend une image sur Silex, par le chemin complet : service de Silex,

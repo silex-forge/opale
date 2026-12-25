@@ -46,6 +46,11 @@ const CALL_NS: u64 = 5_000_000_000;
 const SCREEN_NS: u64 = 20_000_000_000;
 const FRAME_NS: u64 = 60_000_000_000;
 
+/// Marque des binaires d'essai : l'assemblage refuse une clé qui la porte.
+#[cfg(feature = "essai-bloque")]
+#[used]
+static TEST_BUILD: [u8; 41] = *b"QUARTZ-TEST-BUILD: presente essai-bloque\n";
+
 fn fail(why: &'static [u8]) -> ! {
     say(b"presente: FAILED ");
     say(why);
@@ -221,6 +226,34 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         .decimal(done.pixels)
         .text(b" pixels\n")
         .say();
+    #[cfg(feature = "essai-bloque")]
+    {
+        let (mut worst, mut failed, mut done) = (0_u64, 0_u64, 0_u64);
+        let end = now().saturating_add(14_000_000_000);
+        while now() < end {
+            let started = now();
+            let mut link = ScreenLink {
+                endpoint: GPU,
+                buffer: &mut buffer,
+                timeout: Some(CALL_NS),
+            };
+            if gpu::present(&mut link, &[all]).is_ok() {
+                done = done.saturating_add(1);
+            } else {
+                failed = failed.saturating_add(1);
+            }
+            worst = worst.max(now().saturating_sub(started) / 1_000_000);
+        }
+        Line::new()
+            .text(b"presente: presented ")
+            .decimal(done)
+            .text(b" times, ")
+            .decimal(failed)
+            .text(b" refused, slowest call ")
+            .decimal(worst)
+            .text(b" ms\n")
+            .say();
+    }
     // Vivant : l'écran reste à ce processus.
     loop {
         let _ = quartz_rt::pause(1_000_000_000);

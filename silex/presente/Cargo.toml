@@ -14,6 +14,12 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# Pour le scénario `gpu-opale-bloque` : après l'image, il présente l'écran
+# sans relâche pendant quatorze secondes et dit ce que l'appel le plus lent
+# a coûté. Jamais livré.
+essai-bloque = []
+
 [dependencies]
 opale-rendu = { path = "../../crates/opale-rendu" }
 opale-silex = { path = "../../crates/opale-silex" }

@@ -23,6 +23,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "essai-bloque")]
+mod bloque;
 mod partage;
 
 use basalte_sys::heap::{ProcessHeap, heap_words};
@@ -73,6 +75,9 @@ struct Answer {
 /// Le pilote graphique, vu de son client de l'accélération.
 struct Gpu {
     buffer: Buffer,
+    /// Les objets de la carte dont se sert la commande bloquante.
+    #[cfg(feature = "essai-bloque")]
+    seen: Option<bloque::Objects>,
 }
 
 impl Gpu {
@@ -217,7 +222,11 @@ fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Parta
     };
     say(b"opaled: venus ring shared with the host\n");
     let mut step: &'static [u8] = b"card";
+    #[cfg(feature = "essai-bloque")]
+    let mut seen = None;
     let pixels = (|| {
+        #[cfg(feature = "essai-bloque")]
+        let mut porteur = bloque::Espion::new(&mut porteur, &mut seen);
         let mut carte = CarteVulkan::new(&mut porteur, width, height, STAGING, BUDGET).ok()?;
         step = b"composition";
         premiere::compose(&mut carte).ok()?;
@@ -225,6 +234,10 @@ fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Parta
         carte.pixels().ok()
     })();
     let commands = porteur.commands();
+    #[cfg(feature = "essai-bloque")]
+    {
+        porteur.pilote().seen = seen;
+    }
     let Some(pixels) = pixels else {
         Line::new()
             .text(b"opaled: refused at ")
@@ -286,7 +299,11 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         say(b"opaled: FAILED lifeline\n");
         process_exit(1)
     };
-    let mut gpu = Gpu { buffer };
+    let mut gpu = Gpu {
+        buffer,
+        #[cfg(feature = "essai-bloque")]
+        seen: None,
+    };
     say(b"opaled: ready\n");
     let answer = |words: Words| {
         // Un appelant mort entre-temps n'attend plus de réponse.
@@ -307,6 +324,16 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
                     .take()
                     .unwrap_or([image::STATUS_BAD_REQUEST, 0, 0, 0]),
             );
+            // L'image est chez qui tient l'écran, et il la présente.
+            #[cfg(feature = "essai-bloque")]
+            if outcome.is_none()
+                && let Some(objects) = gpu.seen.take()
+            {
+                let _ = quartz_rt::pause(1_000_000_000);
+                for _ in 0..bloque::ROUNDS {
+                    bloque::block(&mut gpu, objects);
+                }
+            }
             continue;
         }
         let Some(handle) = handle else {
