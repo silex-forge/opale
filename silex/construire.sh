@@ -6,6 +6,7 @@
 #
 #   silex/construire.sh [clippy]
 #   OPALE_ESSAI=bloque silex/construire.sh   (binaires du scénario gpu-opale-bloque)
+#   OPALE_ESSAI=bureau silex/construire.sh   (binaires du scénario gpu-opale-bureau)
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ -e quartz/services/rt/Cargo.toml ]] || {
@@ -16,7 +17,10 @@ features=()
 [[ -z "${OPALE_ESSAI:-}" ]] || features=(--features "opaled/essai-$OPALE_ESSAI,opale-presente/essai-$OPALE_ESSAI")
 if [[ "${1:-}" == clippy ]]; then
     cargo clippy --release --target x86_64-unknown-none -- -D warnings
-    cargo clippy --release --target x86_64-unknown-none --features opaled/essai-bloque,opale-presente/essai-bloque -- -D warnings
+    for essai in bloque bureau; do
+        cargo clippy --release --target x86_64-unknown-none \
+            --features "opaled/essai-$essai,opale-presente/essai-$essai" -- -D warnings
+    done
     exit 0
 fi
 sep=$'\x1f'

@@ -19,6 +19,9 @@ bench = false
 # soumet hors de l'anneau une commande Venus qui attend chez l'hôte
 # (`vkWaitRingSeqnoMESA` sur un numéro jamais atteint). Jamais livré.
 essai-bloque = []
+# Pour le scénario `gpu-opale-bureau` : la seconde séance finit par la mort
+# du service, son image à l'écran. Jamais livré.
+essai-bureau = []
 
 [dependencies]
 opale-rendu = { path = "../../crates/opale-rendu" }
@@ -27,6 +30,7 @@ opale-venus = { path = "../../crates/opale-venus" }
 opale-vulkan = { path = "../../crates/opale-vulkan" }
 basalte-manifest = { path = "../quartz/target/basalte/lib/manifest" }
 basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
+quartz-fb = { path = "../quartz/crates/quartz-fb" }
 quartz-rt = { path = "../quartz/services/rt" }
 quartz-wire = { path = "../quartz/crates/quartz-wire" }
 

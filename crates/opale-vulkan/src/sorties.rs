@@ -1,0 +1,175 @@
+//! Les sorties : des tampons de la carte que l'écran montre tels quels.
+//!
+//! L'image se compose dans une image de la carte, que seule la carte sait
+//! lire (disposition optimale). Une **sortie** est un tampon linéaire
+//! (`0xFFRRGGBB`, [`CarteVulkan::stride`] octets par ligne) dont l'hôte sait
+//! faire une ressource d'écran ([`Transport::export`]). À chaque image, la
+//! carte copie elle-même dans la sortie suivante les zones qui ont changé
+//! depuis que cette sortie a servi : aucun pixel ne passe par le processeur.
+//!
+//! Les sorties tournent : celle que l'écran montre n'est pas celle où la
+//! carte écrit. Avec une seule, l'écran pourrait montrer une image à moitié
+//! copiée.
+
+use super::{
+    CarteError, CarteVulkan, Cause, Erreur, Tampon, Transport, TransportError,
+    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VkBuffer, VkBufferImageCopy, VkExtent3D, VkOffset3D, bounds,
+};
+use alloc::vec::Vec;
+use opale_scene::Rect;
+
+/// Sorties d'une carte, au plus.
+pub const MAX_OUTPUTS: usize = 3;
+/// Les lignes d'une sortie commencent à un multiple de ces octets : ce que
+/// les cartes de l'hôte demandent d'une image linéaire à l'écran.
+pub const STRIDE_ALIGN: u32 = 256;
+
+/// Une sortie.
+pub(super) struct Sortie {
+    buffer: VkBuffer,
+    /// Son numéro chez l'hôte.
+    resource: u32,
+    /// Ce qui a changé à l'écran depuis qu'elle a été remplie.
+    late: Vec<Rect>,
+}
+
+impl<T: Transport> CarteVulkan<T> {
+    /// Octets d'une ligne d'une sortie à la suivante.
+    #[must_use]
+    pub fn stride(&self) -> u32 {
+        // Un côté est borné : aucun débordement.
+        self.width.saturating_mul(4).next_multiple_of(STRIDE_ALIGN)
+    }
+
+    /// Ouvre `count` sorties, comptées dans le budget de la carte ; à faire
+    /// une fois, hors d'une image. Refusé, la carte reste sans sortie ; ce
+    /// qui a été créé est rendu à la fermeture.
+    pub fn open_outputs(&mut self, count: usize) -> Result<(), CarteError> {
+        if count == 0 || count > MAX_OUTPUTS {
+            return Err(CarteError::Size);
+        }
+        if !self.outputs.is_empty() || self.pass.is_some() || self.recording {
+            return Err(CarteError::Sequence);
+        }
+        self.ready()?;
+        self.lien.start();
+        let mut opened = Vec::new();
+        let done = (0..count).try_for_each(|_| {
+            let output = self.open_output(&opened)?;
+            opened.push(output);
+            Ok(())
+        });
+        let done = done.map_err(|e| self.device_error(e));
+        self.rest();
+        done?;
+        self.outputs = opened;
+        Ok(())
+    }
+
+    fn open_output(&mut self, opened: &[Sortie]) -> Result<Sortie, Erreur> {
+        let size = u64::from(self.stride()).saturating_mul(u64::from(self.height));
+        // Les sorties sont au système : sa réserve leur est ouverte.
+        let room = self.budget.saturating_sub(self.used);
+        let tampon = Tampon::new(
+            &mut self.lien,
+            self.device,
+            &self.memory,
+            &mut self.objects,
+            (size, VK_BUFFER_USAGE_TRANSFER_DST_BIT),
+            room,
+        )?;
+        self.used = self.used.saturating_add(tampon.bytes);
+        let resource = self
+            .lien
+            .transport
+            .export(tampon.memory.0, tampon.bytes)
+            .map_err(|e| {
+                // Sans réponse, l'état de l'hôte n'est plus connu.
+                self.lien.lost |= e == TransportError::Timeout;
+                Erreur {
+                    what: "exportation d'une sortie",
+                    cause: Cause::Transport(e),
+                }
+            })?;
+        if resource == 0 || opened.iter().any(|o| o.resource == resource) {
+            return Err(bounds("ressource d'une sortie"));
+        }
+        Ok(Sortie {
+            buffer: tampon.buffer,
+            resource,
+            late: alloc::vec![Rect::new(0, 0, self.width, self.height)],
+        })
+    }
+
+    /// Les ressources des sorties, telles que l'hôte les connaît.
+    pub fn outputs(&self) -> impl Iterator<Item = u32> + '_ {
+        self.outputs.iter().map(|output| output.resource)
+    }
+
+    /// La sortie qui porte la dernière image montrée ; aucune avant la
+    /// première, ou si la carte n'a pas de sortie.
+    #[must_use]
+    pub fn output(&self) -> Option<u32> {
+        let output = self.outputs.get(self.current?)?;
+        Some(output.resource)
+    }
+
+    /// Cette zone de l'écran va changer : toutes les sorties l'ont à refaire.
+    pub(super) fn late(&mut self, zone: Rect) {
+        for output in &mut self.outputs {
+            opale_scene::gather(&mut output.late, zone);
+        }
+    }
+
+    /// Enregistre la copie, dans la sortie suivante, de ce qui lui manque ;
+    /// rend son rang.
+    pub(super) fn fill_next(&mut self) -> Result<Option<usize>, Erreur> {
+        let next = self.current.map_or(0, |current| {
+            let next = current.saturating_add(1);
+            if next < self.outputs.len() { next } else { 0 }
+        });
+        let stride = self.stride();
+        let Some(output) = self.outputs.get(next) else {
+            return Ok(None);
+        };
+        let buffer = output.buffer;
+        let regions = output
+            .late
+            .iter()
+            .map(|zone| region(zone, stride))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(bounds("zone d'une sortie"))?;
+        self.copy_out(buffer, &regions)?;
+        Ok(Some(next))
+    }
+
+    /// Cette sortie porte l'image : la copie est faite.
+    pub(super) fn filled(&mut self, rank: Option<usize>) {
+        if let Some(output) = rank.and_then(|rank| self.outputs.get_mut(rank)) {
+            output.late.clear();
+            self.current = rank;
+        }
+    }
+}
+
+/// La copie d'une zone de l'écran à sa place dans une sortie.
+fn region(zone: &Rect, stride: u32) -> Option<VkBufferImageCopy> {
+    let (x, y) = (u32::try_from(zone.x).ok()?, u32::try_from(zone.y).ok()?);
+    let row = u64::from(y).checked_mul(u64::from(stride))?;
+    Some(VkBufferImageCopy {
+        buffer_offset: row.checked_add(u64::from(x).checked_mul(4)?)?,
+        buffer_row_length: stride / 4,
+        image_subresource: super::COLOR_LAYERS,
+        image_offset: VkOffset3D {
+            x: zone.x,
+            y: zone.y,
+            z: 0,
+        },
+        image_extent: VkExtent3D {
+            width: zone.w,
+            height: zone.h,
+            depth: 1,
+        },
+        ..Default::default()
+    })
+}

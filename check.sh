@@ -113,6 +113,7 @@ if [[ "$mode" == "--carte" ]]; then
     cargo run --release -p opale-banc --locked -- tout
     # La première image de Silex, rendue ici : la référence de sa capture.
     cargo run --release -p opale-banc --locked -- premiere
+    cargo run --release -p opale-banc --locked -- bureau
 fi
 
 printf '\nPorte verte.\n'

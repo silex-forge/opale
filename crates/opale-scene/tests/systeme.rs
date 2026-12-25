@@ -137,3 +137,26 @@ fn lid(n: u32) -> LayerId {
     }
     lid_of(0, n)
 }
+
+#[test]
+fn gathered_zones_never_repeat_what_another_covers() {
+    let mut zones = Vec::new();
+    let small = Rect::new(4, 4, 8, 8);
+    let large = Rect::new(0, 0, 16, 16);
+    opale_scene::gather(&mut zones, small);
+    opale_scene::gather(&mut zones, small);
+    assert_eq!(zones, [small], "déjà là");
+    opale_scene::gather(&mut zones, large);
+    assert_eq!(zones, [large], "la petite est couverte");
+    opale_scene::gather(&mut zones, small);
+    assert_eq!(zones, [large]);
+    opale_scene::gather(&mut zones, Rect::new(5, 5, 0, 3));
+    assert_eq!(zones, [large], "une zone vide n'est rien");
+    // Au-delà du nombre retenu, un seul rectangle les couvre toutes.
+    zones.clear();
+    assert_eq!(opale_scene::MAX_DAMAGE, 16);
+    for at in 0..=16 {
+        opale_scene::gather(&mut zones, Rect::new(at * 2, 0, 1, 1));
+    }
+    assert_eq!(zones, [Rect::new(0, 0, 33, 1)]);
+}

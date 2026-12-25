@@ -18,6 +18,8 @@
 extern crate alloc;
 
 pub mod geometrie;
+mod sorties;
+pub use sorties::{MAX_OUTPUTS, STRIDE_ALIGN};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -74,6 +76,10 @@ pub trait Transport {
     /// Projette la mémoire Vulkan de cet identifiant (déjà allouée, visible
     /// de l'hôte), sur cette taille.
     fn map(&mut self, memory: u64, size: u64) -> Result<Self::Memory, TransportError>;
+    /// Fait de la mémoire Vulkan de cet identifiant (déjà allouée, visible
+    /// de l'hôte, jamais projetée) une ressource que l'hôte sait montrer à
+    /// l'écran, et rend son numéro. Une mémoire n'en fait qu'une.
+    fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError>;
     /// Patiente environ ce nombre de microsecondes (entre deux lectures
     /// d'une barrière).
     fn wait(&mut self, micros: u32);
@@ -100,6 +106,9 @@ impl<T: Transport> Transport for &mut T {
     }
     fn map(&mut self, memory: u64, size: u64) -> Result<Self::Memory, TransportError> {
         (**self).map(memory, size)
+    }
+    fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        (**self).export(memory, size)
     }
     fn wait(&mut self, micros: u32) {
         (**self).wait(micros);
@@ -441,6 +450,10 @@ pub struct CarteVulkan<T: Transport> {
     /// La part du budget gardée au système, et ce qu'il en tient.
     reserve: u64,
     system_used: u64,
+    /// Les tampons que l'écran peut montrer, et le rang de celui qui porte
+    /// la dernière image.
+    outputs: Vec<sorties::Sortie>,
+    current: Option<usize>,
 }
 
 fn bounds(what: &'static str) -> Erreur {
@@ -503,6 +516,95 @@ fn area(rect: Rect) -> VkRect2D {
             width: rect.w,
             height: rect.h,
         },
+    }
+}
+
+/// Les deux usages du tampon de transfert.
+const TRANSFERS: u32 = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+/// Un tampon et sa mémoire, visible de l'hôte et cohérente.
+struct Tampon {
+    buffer: VkBuffer,
+    memory: VkDeviceMemory,
+    /// Ce que l'hôte tient pour lui.
+    bytes: u64,
+}
+
+impl Tampon {
+    /// Crée un tampon de `size` octets, sa mémoire, et les lie. Ce que
+    /// l'hôte annonce est jugé : pas moins que demandé, pas plus que
+    /// `room`. Ce qui est créé va dans `objects`, même si la suite échoue.
+    fn new<T: Transport>(
+        lien: &mut Lien<T>,
+        device: VkDevice,
+        memory: &VkPhysicalDeviceMemoryProperties,
+        objects: &mut Vec<Objet>,
+        (size, usage): (u64, u32),
+        room: u64,
+    ) -> Result<Self, Erreur> {
+        let buffer = VkBuffer(lien.transport.id());
+        let info = VkBufferCreateInfo {
+            size,
+            usage,
+            sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
+            ..Default::default()
+        };
+        let mut made = buffer;
+        lien.done(
+            "vkCreateBuffer",
+            &|e, f| vk_create_buffer(e, f, device, &info, &buffer),
+            |d| vk_create_buffer_reply(d, &mut made),
+        )?;
+        objects.push(Objet::Buffer(buffer));
+        let mut needs = VkMemoryRequirements::default();
+        lien.call(
+            "vkGetBufferMemoryRequirements",
+            &|e, f| {
+                vk_get_buffer_memory_requirements(
+                    e,
+                    f,
+                    device,
+                    buffer,
+                    &VkMemoryRequirements::default(),
+                )
+            },
+            |d| vk_get_buffer_memory_requirements_reply(d, &mut needs),
+        )?;
+        if needs.size < size || needs.size > MAX_ALLOCATION {
+            return Err(bounds("vkGetBufferMemoryRequirements"));
+        }
+        if needs.size > room {
+            return Err(Erreur {
+                what: "tampon",
+                cause: Cause::Budget,
+            });
+        }
+        let visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        let kind = memory_type(memory, needs.memory_type_bits, visible)
+            .ok_or(unsupported("mémoire visible et cohérente"))?;
+        let memory = VkDeviceMemory(lien.transport.id());
+        let info = VkMemoryAllocateInfo {
+            p_next: None,
+            allocation_size: needs.size,
+            memory_type_index: kind,
+        };
+        let mut made = memory;
+        lien.done(
+            "vkAllocateMemory",
+            &|e, f| vk_allocate_memory(e, f, device, &info, &memory),
+            |d| vk_allocate_memory_reply(d, &mut made),
+        )?;
+        objects.push(Objet::Memory(memory));
+        lien.done(
+            "vkBindBufferMemory",
+            &|e, f| vk_bind_buffer_memory(e, f, device, buffer, memory, 0),
+            vk_bind_buffer_memory_reply,
+        )?;
+        Ok(Self {
+            buffer,
+            memory,
+            bytes: needs.size,
+        })
     }
 }
 
@@ -1371,72 +1473,23 @@ impl<T: Transport> CarteVulkan<T> {
         }
 
         // --- Tampon de transfert, projeté chez nous.
-        let staging_buffer = VkBuffer(lien.transport.id());
-        let info = VkBufferCreateInfo {
-            size: staging_bytes,
-            usage: VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            sharing_mode: VK_SHARING_MODE_EXCLUSIVE,
-            ..Default::default()
-        };
-        let mut made = staging_buffer;
-        lien.done(
-            "vkCreateBuffer",
-            &|e, f| vk_create_buffer(e, f, device, &info, &staging_buffer),
-            |d| vk_create_buffer_reply(d, &mut made),
-        )?;
-        objects.push(Objet::Buffer(staging_buffer));
-        let mut needs = VkMemoryRequirements::default();
-        lien.call(
-            "vkGetBufferMemoryRequirements",
-            &|e, f| {
-                vk_get_buffer_memory_requirements(
-                    e,
-                    f,
-                    device,
-                    staging_buffer,
-                    &VkMemoryRequirements::default(),
-                )
-            },
-            |d| vk_get_buffer_memory_requirements_reply(d, &mut needs),
-        )?;
-        if needs.size < staging_bytes || needs.size > MAX_ALLOCATION {
-            return Err(bounds("vkGetBufferMemoryRequirements"));
-        }
-        let staging_held = needs.size;
-        if screen_bytes
-            .saturating_add(relay_bytes)
-            .saturating_add(staging_held)
-            > budget
-        {
-            return Err(Erreur {
-                what: "tampon de transfert",
-                cause: Cause::Budget,
-            });
-        }
-        let visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        let kind = memory_type(&memory, needs.memory_type_bits, visible)
-            .ok_or(unsupported("mémoire visible et cohérente"))?;
-        let staging_id = VkDeviceMemory(lien.transport.id());
-        let info = VkMemoryAllocateInfo {
-            p_next: None,
-            allocation_size: needs.size,
-            memory_type_index: kind,
-        };
-        let mut made = staging_id;
-        lien.done(
-            "vkAllocateMemory",
-            &|e, f| vk_allocate_memory(e, f, device, &info, &staging_id),
-            |d| vk_allocate_memory_reply(d, &mut made),
-        )?;
-        objects.push(Objet::Memory(staging_id));
-        lien.done(
-            "vkBindBufferMemory",
-            &|e, f| vk_bind_buffer_memory(e, f, device, staging_buffer, staging_id, 0),
-            vk_bind_buffer_memory_reply,
+        let Tampon {
+            buffer: staging_buffer,
+            memory: staging_id,
+            bytes: staging_held,
+        } = Tampon::new(
+            &mut lien,
+            device,
+            &memory,
+            &mut objects,
+            (staging_bytes, TRANSFERS),
+            budget
+                .saturating_sub(screen_bytes)
+                .saturating_sub(relay_bytes),
         )?;
         let staging_memory = lien
             .transport
-            .map(staging_id.0, needs.size)
+            .map(staging_id.0, staging_held)
             .map_err(|e| Erreur {
                 what: "projection du tampon de transfert",
                 cause: Cause::Transport(e),
@@ -1524,6 +1577,8 @@ impl<T: Transport> CarteVulkan<T> {
             used: opened,
             reserve: opale_rendu::default_reserve(budget, opened),
             system_used: 0,
+            outputs: Vec::new(),
+            current: None,
         };
 
         // --- L'écran et le relais naissent noirs et transparents, en
@@ -1829,8 +1884,11 @@ impl<T: Transport> CarteVulkan<T> {
         }
     }
 
-    fn read_back(&mut self) -> Result<Vec<u32>, Erreur> {
-        let (commands, screen, staging) = (self.commands, self.screen, self.staging);
+    /// Copie ces zones de l'écran dans un tampon, et les rend visibles hors
+    /// de la carte.
+    fn copy_out(&mut self, to: VkBuffer, regions: &[VkBufferImageCopy]) -> Result<(), Erreur> {
+        let (commands, screen) = (self.commands, self.screen);
+        let count = u32::try_from(regions.len()).map_err(|_| bounds("copie de l'écran"))?;
         self.record()?;
         // Ce que les passes ont écrit dans l'écran devient lisible à la
         // copie.
@@ -1846,15 +1904,6 @@ impl<T: Transport> CarteVulkan<T> {
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
             ),
         )?;
-        let regions = [VkBufferImageCopy {
-            image_subresource: COLOR_LAYERS,
-            image_extent: VkExtent3D {
-                width: self.width,
-                height: self.height,
-                depth: 1,
-            },
-            ..Default::default()
-        }];
         self.lien.run("vkCmdCopyImageToBuffer", &|e, f| {
             vk_cmd_copy_image_to_buffer(
                 e,
@@ -1862,9 +1911,9 @@ impl<T: Transport> CarteVulkan<T> {
                 commands,
                 screen,
                 VK_IMAGE_LAYOUT_GENERAL,
-                staging,
-                1,
-                &regions,
+                to,
+                count,
+                regions,
             )
         })?;
         // La barrière levée ne suffit pas : elle ne rend pas les écritures
@@ -1876,7 +1925,7 @@ impl<T: Transport> CarteVulkan<T> {
             dst_access_mask: VK_ACCESS_HOST_READ_BIT,
             src_queue_family_index: QUEUE_FAMILY_IGNORED,
             dst_queue_family_index: QUEUE_FAMILY_IGNORED,
-            buffer: staging,
+            buffer: to,
             offset: 0,
             size: u64::MAX,
         }];
@@ -1895,7 +1944,21 @@ impl<T: Transport> CarteVulkan<T> {
                 0,
                 &[],
             )
-        })?;
+        })
+    }
+
+    fn read_back(&mut self) -> Result<Vec<u32>, Erreur> {
+        let staging = self.staging;
+        let whole = VkBufferImageCopy {
+            image_subresource: COLOR_LAYERS,
+            image_extent: VkExtent3D {
+                width: self.width,
+                height: self.height,
+                depth: 1,
+            },
+            ..Default::default()
+        };
+        self.copy_out(staging, &[whole])?;
         self.submit()?;
         let count = usize::try_from(u64::from(self.width).saturating_mul(u64::from(self.height)))
             .map_err(|_| bounds("relecture"))?;
@@ -2533,6 +2596,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
             return Err(CarteError::Bounds);
         }
         self.ready()?;
+        // Avant la première commande : une image arrêtée en route laisse la
+        // zone à refaire sur toutes les sorties.
+        self.late(clip);
         // L'échéance de l'image court de sa première passe à la barrière
         // levée (`present`).
         self.lien.start();
@@ -2632,7 +2698,14 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         if self.broken {
             return Err(CarteError::Device);
         }
-        let done = self.submit().map_err(|e| self.device_error(e));
+        let done = self
+            .fill_next()
+            .and_then(|next| {
+                self.submit()?;
+                self.filled(next);
+                Ok(())
+            })
+            .map_err(|e| self.device_error(e));
         self.rest();
         done
     }

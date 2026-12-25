@@ -332,6 +332,19 @@ fn a_vulkan_memory_is_mapped_as_a_blob_of_its_identifier_in_whole_pages() {
 }
 
 #[test]
+fn an_exported_memory_is_the_blob_the_driver_numbered() {
+    let mut porteur = open();
+    let resource = porteur.export(0x1234, 5000).unwrap();
+    let blob = porteur.pilote().blobs.last().unwrap();
+    assert_eq!(
+        (resource, blob.blob, blob.bytes),
+        (blob.resource, 0x1234, 8192)
+    );
+    assert!(porteur.export(0, 5000).is_err());
+    assert!(porteur.export(0x1235, 0).is_err());
+}
+
+#[test]
 fn a_mapping_the_driver_refuses_or_shortens_is_a_memory_error() {
     let mut porteur = open();
     // Ni vide, ni sans identifiant, ni démesurée.

@@ -41,11 +41,11 @@ dependencies = [
 
 [[package]]
 name = "opale-nuanceur"
-version = "0.8.1"
+version = "0.9.0"
 
 [[package]]
 name = "opale-presente"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "basalte-sys",
  "opale-rendu",
@@ -57,18 +57,18 @@ dependencies = [
 
 [[package]]
 name = "opale-rendu"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "opale-scene",
 ]
 
 [[package]]
 name = "opale-scene"
-version = "0.8.1"
+version = "0.9.0"
 
 [[package]]
 name = "opale-silex"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -78,18 +78,18 @@ dependencies = [
 
 [[package]]
 name = "opale-venus"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "opale-vk",
 ]
 
 [[package]]
 name = "opale-vk"
-version = "0.8.1"
+version = "0.9.0"
 
 [[package]]
 name = "opale-vulkan"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "opale-nuanceur",
  "opale-rendu",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "opaled"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "basalte-manifest",
  "basalte-sys",
@@ -108,6 +108,7 @@ dependencies = [
  "opale-silex",
  "opale-venus",
  "opale-vulkan",
+ "quartz-fb",
  "quartz-rt",
  "quartz-wire",
 ]

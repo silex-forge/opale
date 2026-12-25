@@ -107,6 +107,11 @@ impl Transport for Fake {
         self.tick()?;
         Ok(Memory(vec![0; usize::try_from(size.min(1 << 20)).unwrap()]))
     }
+    fn export(&mut self, _: u64, _: u64) -> Result<u32, TransportError> {
+        self.tick()?;
+        self.next += 1;
+        Ok(u32::try_from(self.next & 1).unwrap())
+    }
     fn wait(&mut self, _: u32) {
         self.waits += 1;
         assert!(self.waits < 1_000_000, "attente sans fin");

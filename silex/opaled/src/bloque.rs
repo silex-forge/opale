@@ -60,6 +60,9 @@ impl<T: Transport> Transport for Espion<'_, T> {
     fn map(&mut self, memory: u64, size: u64) -> Result<T::Memory, TransportError> {
         self.inner.map(memory, size)
     }
+    fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        self.inner.export(memory, size)
+    }
     fn wait(&mut self, micros: u32) {
         self.inner.wait(micros);
     }

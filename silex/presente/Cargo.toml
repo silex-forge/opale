@@ -19,6 +19,10 @@ bench = false
 # sans relâche pendant quatorze secondes et dit ce que l'appel le plus lent
 # a coûté. Jamais livré.
 essai-bloque = []
+# Pour le scénario `gpu-opale-bureau` : il présente la première image par le
+# chemin 2D, puis fait montrer les images du bureau d'essai sans copie, une
+# à une, et ferme la séance. Jamais livré.
+essai-bureau = []
 
 [dependencies]
 opale-rendu = { path = "../../crates/opale-rendu" }

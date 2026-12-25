@@ -31,13 +31,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Écrit une image `0xAARRGGBB` en PPM (sans l'alpha), pour l'œil.
-fn write_ppm(path: &Path, pixels: &[u32]) -> std::io::Result<()> {
-    let mut bytes = format!("P6\n{0} {0}\n255\n", triangle::SIDE).into_bytes();
+fn write_ppm(path: &Path, (width, height): (u32, u32), pixels: &[u32]) -> vtest::Result<()> {
+    let mut bytes = format!("P6\n{width} {height}\n255\n").into_bytes();
     for pixel in pixels {
         let [b, g, r, _] = pixel.to_le_bytes();
         bytes.extend([r, g, b]);
     }
-    std::fs::write(path, bytes)
+    std::fs::write(path, bytes).map_err(|e| format!("{} : {e}", path.display()))
 }
 
 /// Scènes jouées sur la carte par défaut : autant que sur la carte
@@ -119,7 +119,7 @@ fn triangle(dir: &Path) -> vtest::Result<bool> {
         ("triangle-rendu.ppm", &rendu.pixels),
         ("triangle-reference.ppm", &reference),
     ] {
-        write_ppm(&dir.join(name), pixels).map_err(|e| format!("{name} : {e}"))?;
+        write_ppm(&dir.join(name), (triangle::SIDE, triangle::SIDE), pixels)?;
     }
     println!(
         "  image : {0}×{0}, {1} pixels comparés à la référence, {2} différent(s) ; images dans {3}",
@@ -202,12 +202,68 @@ fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
     Ok(true)
 }
 
-/// La charge moyenne de la machine, telle que le noyau la dit.
+/// L'écran de Silex sur le banc de Quartz.
+const SIZE: (u32, u32) = (1280, 800);
+
+/// Les images du bureau d'essai de Silex, rendues ici par la carte de la
+/// machine à travers deux sorties exportées : chacune est comparée à la
+/// carte logicielle, puis écrite (la référence des captures de Silex).
+fn bureau(dir: &Path) -> vtest::Result<bool> {
+    use opale_silex::bureau::{Bureau, IMAGES};
+    println!("opale-banc bureau");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    let mut fausse = opale_rendu::FausseCarte::new(SIZE.0, SIZE.1)
+        .map_err(|e| format!("carte logicielle : {e:?}"))?;
+    let outcome = (|| {
+        let mut carte =
+            opale_vulkan::CarteVulkan::new(&mut session, SIZE.0, SIZE.1, 8 << 20, 64 << 20)
+                .map_err(|e| format!("ouverture de la carte : {e:?}"))?;
+        carte
+            .open_outputs(2)
+            .map_err(|e| format!("sorties : {e:?} {:?}", carte.fault()))?;
+        let mut vraie = Bureau::new(&mut carte).map_err(|e| format!("bureau : {e:?}"))?;
+        let mut juge = Bureau::new(&mut fausse).map_err(|e| format!("bureau : {e:?}"))?;
+        for rank in 0..IMAGES {
+            let image = vraie
+                .draw(&mut carte)
+                .map_err(|e| format!("image {rank} : {e:?} {:?}", carte.fault()))?;
+            juge.draw(&mut fausse)
+                .map_err(|e| format!("image {rank}, carte logicielle : {e:?}"))?;
+            let pixels = carte.pixels().map_err(|e| format!("relecture : {e:?}"))?;
+            if let Some(at) = pixels.iter().zip(fausse.pixels()).position(|(a, b)| a != b) {
+                println!(
+                    "ÉCHEC : image {rank}, pixel ({}, {}) : {:08x} rendu, {:08x} attendu",
+                    at % SIZE.0 as usize,
+                    at / SIZE.0 as usize,
+                    pixels[at],
+                    fausse.pixels()[at]
+                );
+                return Ok(false);
+            }
+            let path = dir.join(format!("bureau-1280x800-{rank}.ppm"));
+            write_ppm(&path, SIZE, &pixels)?;
+            println!(
+                "  image {rank} : {} tirages, {} pixels recomposés, sortie {:?} ; {}",
+                image.stats.draws,
+                image.stats.pixels,
+                carte.output(),
+                path.display()
+            );
+        }
+        println!("  mémoire de carte tenue : {} Kio", carte.used() >> 10);
+        Ok(true)
+    })();
+    let same = outcome.map_err(|e| diagnose(&mut serveur, e))?;
+    if same {
+        println!("RÉUSSI : {IMAGES} images identiques au pixel à la carte logicielle.");
+    }
+    Ok(same)
+}
+
 /// La première image de Silex, rendue ici par la carte de la machine :
 /// la référence à laquelle la capture de l'écran de Silex est comparée.
 fn premiere(dir: &Path) -> vtest::Result<bool> {
     use opale_silex::premiere::{compose, reference};
-    const SIZE: (u32, u32) = (1280, 800);
     println!("opale-banc premiere");
     let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
     let outcome = (|| {
@@ -222,12 +278,8 @@ fn premiere(dir: &Path) -> vtest::Result<bool> {
         Err(e) => return Err(diagnose(&mut serveur, e)),
     };
     let expected = reference(SIZE.0, SIZE.1);
-    let mut bytes = format!("P6\n{} {}\n255\n", SIZE.0, SIZE.1).into_bytes();
-    for pixel in &pixels {
-        bytes.extend_from_slice(&pixel.to_be_bytes()[1..]);
-    }
     let path = dir.join("premiere-1280x800.ppm");
-    std::fs::write(&path, bytes).map_err(|e| format!("{} : {e}", path.display()))?;
+    write_ppm(&path, SIZE, &pixels)?;
     println!(
         "  image rendue par la carte de la machine : {}",
         path.display()
@@ -258,6 +310,7 @@ fn premiere(dir: &Path) -> vtest::Result<bool> {
     Ok(true)
 }
 
+/// La charge moyenne de la machine, telle que le noyau la dit.
 fn load() -> String {
     std::fs::read_to_string("/proc/loadavg")
         .ok()
@@ -373,12 +426,13 @@ fn main() -> ExitCode {
         "anneau" => anneau(&dir),
         "cadence" => cadence(&dir),
         "premiere" => premiere(&dir),
+        "bureau" => bureau(&dir),
         "tout" => {
             (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)? & cadence(&dir)?))()
         }
         _ => {
             eprintln!(
-                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | premiere | tout"
+                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | premiere | bureau | tout"
             );
             return ExitCode::from(2);
         }

@@ -264,6 +264,28 @@ impl<P: Pilote> Transport for Porteur<P> {
     }
 
     fn map(&mut self, memory: u64, size: u64) -> Result<P::Memory, TransportError> {
+        self.blob(memory, size).map(|(_, mapped)| mapped)
+    }
+
+    fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        // Le pilote projette tout blob qu'il crée ; nous n'en gardons que
+        // le numéro. Le blob vit jusqu'à la fin de la session.
+        self.blob(memory, size).map(|(resource, _)| resource)
+    }
+
+    fn wait(&mut self, micros: u32) {
+        self.port.pilote.pause(micros);
+    }
+
+    fn now(&mut self) -> u64 {
+        self.port.pilote.now()
+    }
+}
+
+impl<P: Pilote> Porteur<P> {
+    /// Un blob de la mémoire Vulkan de cet identifiant : sa ressource et sa
+    /// projection, jugées.
+    fn blob(&mut self, memory: u64, size: u64) -> Result<(u32, P::Memory), TransportError> {
         if memory == 0 || size == 0 || size > MAP_MAX {
             return Err(TransportError::Memory);
         }
@@ -279,14 +301,6 @@ impl<P: Pilote> Transport for Porteur<P> {
         if resource == 0 || !holds(&mapped, bytes) {
             return Err(TransportError::Memory);
         }
-        Ok(mapped)
-    }
-
-    fn wait(&mut self, micros: u32) {
-        self.port.pilote.pause(micros);
-    }
-
-    fn now(&mut self) -> u64 {
-        self.port.pilote.now()
+        Ok((resource, mapped))
     }
 }

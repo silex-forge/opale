@@ -5,6 +5,8 @@
 //!   l'hôte, le projeter, et relayer une courte soumission ; tout le flux
 //!   des commandes passe par un anneau posé dans un blob, comme le fait
 //!   Venus sous Linux.
+//! - [`bureau`] : les images du bureau d'essai, composées l'une après
+//!   l'autre par la même carte.
 //! - [`premiere`] : la première image, une surface composée par le
 //!   planificateur, et sa référence calculée sans carte.
 //!
@@ -16,6 +18,7 @@
 
 extern crate alloc;
 
+pub mod bureau;
 pub mod image;
 pub mod porteur;
 pub mod premiere;

@@ -13,7 +13,9 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.7.3** — sept jalons, puis les suites de trois relectures
+**État : 0.9.0** — Opale rend des images sur Silex, sous QEMU, et la carte
+les porte à l'écran sans le processeur (section « La première image sur
+Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
 « de la 0.7.2 ») : synchronisation et compatibilité des passes d'après la
 spécification, carte perdue après une commande sans réponse, échéance par
@@ -32,8 +34,7 @@ Venus (`opale-vulkan`) ; l'encodage Venus engendré
 depuis les registres XML ; l'assembleur SPIR-V maison et six nuanceurs ;
 la scène, le planificateur derrière le trait `Carte` et la carte logicielle
 de référence ; le premier triangle ; les suites d'une relecture indépendante
-(section « Relecture de la 0.4.0 »). Rien ne tourne encore sur Silex : le
-banc est un outil de l'hôte. Ce dépôt n'est pas publié.
+(section « Relecture de la 0.4.0 »). Ce dépôt n'est pas publié.
 
 La conception complète (état des lieux, protocole Venus, architecture,
 jalons O0 à O7, carte Intel) est dans le dépôt de l'assemblage :
@@ -1032,15 +1033,38 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   qu'une fois ses octets exécutés, et ferme la session après une seconde :
   un contexte occupé retiendrait, à la création suivante, toute la file de
   la carte virtuelle, l'écran avec (mesuré, scénario `gpu-opale-retenu`).
-- **La fenêtre d'une session** (256 Mio sur le banc) se range une fois :
-  tant qu'un blob vit, et l'anneau vit toujours, les plages des blobs
-  détruits ne reviennent pas. Au-delà, le pilote répond
-  `STATUS_WINDOW` : il faut rouvrir une session.
+- **La fenêtre d'une session** (256 Mio sur le banc) se range bout à bout ;
+  quand la fin ne suffit plus, le trou d'un blob détruit ressert. Aucun
+  trou assez grand : le pilote répond `STATUS_WINDOW`, et il faut rouvrir
+  une session.
 - **Tout est jugé** : taille exacte et droits de chaque poignée de blob,
   taille et droits de la mémoire du client, états et délais du pilote. Un
   refus est rendu à qui a demandé l'image ; il ne tue pas le service.
 - **Sans accélération**, `opaled` le dit et `presente` compose la même
   image par la carte logicielle : l'écran est identique, au pixel.
+
+### Une séance : l'image reste sur la carte
+
+La voie ci-dessus relit l'image ; elle reste celle d'une image isolée.
+Depuis la 0.9.0, `opaled` tient aussi une **séance** (`OP_OPEN`, `OP_DRAW`,
+`OP_CLOSE`) où aucun pixel ne passe par le processeur :
+
+```
+opaled ── rendu ──▶ écran Vulkan ── copie des zones en retard ──▶ sortie (blob, 1 de 2)
+opaled ── OP_BLOB_OFFER (taille, pas de ligne) ──▶ quartz-gpud
+presente ── OP_DRAW ──▶ opaled ;  presente ── OP_SHOW_BLOB (zones) ──▶ quartz-gpud
+quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule ──▶ écran
+```
+
+- **Deux copies, toutes deux par la carte.** Montrer le blob directement
+  marche aussi (essayé), mais laisserait au moteur de rendu une image à
+  l'écran qu'il peut changer sans que personne présente : sa mémoire Vulkan
+  ne peut pas lui être retirée. Le pilote en prend donc une copie privée,
+  des seules zones changées.
+- **L'image quitte l'écran avec son offre** : séance fermée ou moteur mort,
+  le pilote remontre l'image 2D du détenteur de l'écran.
+- La séance tient sa mémoire jusqu'au bout : 24 383 Kio en 1280 × 800,
+  tampon de téléversement de 8 Mio compris.
 
 ### Construire et jouer
 
@@ -1068,13 +1092,17 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   sauf sa déclaration.
 - `gpu-opale-sans` : sur une carte sans accélération, la même capture, par
   la carte logicielle.
+- `gpu-opale-bureau` (2026-12-25, binaires `OPALE_ESSAI=bureau`, référence
+  `opale-banc bureau`) : quatre images d'une fenêtre qui se déplace,
+  montrées par les deux sorties tour à tour, chacune **identique au pixel**
+  à sa référence ; le moteur écrit ensuite dans ses deux sorties sans que
+  personne présente, l'écran ne change pas ; séance fermée, puis moteur
+  mort avec son image à l'écran, l'image 2D revient, identique.
 
 ### Ce qui ne l'est pas
 
-- L'image passe par la mémoire du processeur : relue, copiée dans l'image
-  de balayage, présentée par le chemin 2D. Pas de balayage d'un blob, pas
-  de barrière, pas de cadence.
-- Une image, une taille, une session par image ; aucune scène de Jaspe.
+- Pas de cadence tenue ni de synchronisation avec l'affichage ; une seule
+  taille ; aucune scène de Jaspe.
 - `opaled` ne vérifie pas que l'hôte rend sur une carte matérielle (le
   banc de l'hôte, lui, le vérifie).
 - `opaled` sert quiconque tient un point d'appel vers lui, et ne détruit

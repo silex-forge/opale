@@ -7,9 +7,12 @@
 //! Il est le client de l'accélération du pilote graphique de Quartz
 //! (`quartz_wire::accel`) : le manifeste du pilote le désigne
 //! (`endpoint:<ce service>`), personne d'autre n'a cette place. Il n'a
-//! pas l'écran, et ne le demande pas : il rend dans la mémoire de la
-//! carte, relit, et remet les pixels à qui tient l'écran, dans la mémoire
-//! que celui-ci lui confie (protocole provisoire `opale_silex::image`).
+//! pas l'écran, et ne le demande pas (protocole provisoire
+//! `opale_silex::image`) : ou bien il rend une image, la relit et remet
+//! les pixels à qui tient l'écran, dans la mémoire que celui-ci lui
+//! confie ; ou bien il ouvre une **séance**, où chaque image reste dans une
+//! sortie de la carte, offerte au pilote graphique : qui tient l'écran la
+//! lui fait montrer telle quelle, sans qu'un pixel passe par le processeur.
 //!
 //! Les commandes Venus passent par un anneau dans un blob partagé avec
 //! l'hôte ; seules la déclaration de l'anneau et ses réveils passent par
@@ -26,13 +29,14 @@ extern crate alloc;
 #[cfg(feature = "essai-bloque")]
 mod bloque;
 mod partage;
+mod seance;
 
 use basalte_sys::heap::{ProcessHeap, heap_words};
 use basalte_sys::{
     Rights, clock_now, handle_close, handle_duplicate, handle_info, memory_create, message_info,
     process_exit, receive, reply, thread_yield,
 };
-use opale_silex::image;
+use opale_silex::image::{self, Seance};
 use opale_silex::porteur::{Pilote, Porteur, Reglages};
 use opale_silex::premiere;
 use opale_venus::ring::Shared;
@@ -40,8 +44,8 @@ use opale_vulkan::CarteVulkan;
 use partage::Partage;
 use quartz_rt::{Buffer, Line, Say, rights, say};
 use quartz_wire::accel::{
-    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_HELLO, OP_RESULT, OP_SUBMIT, STATUS_BUSY, STATUS_NONE,
-    STATUS_OK, STATUS_PENDING,
+    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_HELLO, OP_RESULT, OP_SUBMIT,
+    STATUS_BUSY, STATUS_NONE, STATUS_OK, STATUS_PENDING,
 };
 use quartz_wire::{Call, Words};
 
@@ -184,9 +188,28 @@ impl Pilote for Gpu {
     }
 }
 
-/// Rend la première image, de cette taille, dans `out`. Rend les mots de
+impl Gpu {
+    /// Offre à qui tient l'écran l'image qui commence ce blob.
+    fn offer(&mut self, resource: u32, (width, height): (u32, u32), stride: u32) -> Option<()> {
+        let size = u64::from(width) | u64::from(height) << 32;
+        let words = [OP_BLOB_OFFER, u64::from(resource), size, u64::from(stride)];
+        let answer = self.request(words, &[], None)?;
+        if let Some(stray) = answer.handle {
+            let _ = handle_close(stray);
+        }
+        (answer.words == [STATUS_OK, 0, 0, 0]).then_some(())
+    }
+}
+
+/// Répond ces mots à l'appel en cours.
+fn answer(words: Words) {
+    // Un appelant mort entre-temps n'attend plus de réponse.
+    let _ = reply(message_info(0, 0, image::LABEL, false), words);
+}
+
+/// Ouvre une session du pilote et son anneau. Refusée : les mots de
 /// l'issue.
-fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Partage) -> Words {
+fn open(gpu: &mut Gpu, lifeline: u64) -> Result<Porteur<&mut Gpu>, Words> {
     let device = [image::STATUS_DEVICE, 0, 0, 0];
     match gpu.hello(lifeline) {
         Some((STATUS_OK, capset)) => {
@@ -198,7 +221,7 @@ fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Parta
         }
         Some((STATUS_NONE, _)) => {
             say(b"opaled: no acceleration on this machine\n");
-            return [image::STATUS_NONE, 0, 0, 0];
+            return Err([image::STATUS_NONE, 0, 0, 0]);
         }
         Some((state, _)) => {
             Line::new()
@@ -206,21 +229,29 @@ fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Parta
                 .decimal(state)
                 .text(b"\n")
                 .say();
-            return device;
+            return Err(device);
         }
         None => {
             say(b"opaled: the driver does not answer\n");
-            return device;
+            return Err(device);
         }
     }
-    let mut porteur = match Porteur::open(&mut *gpu, Reglages::SILEX) {
-        Ok(porteur) => porteur,
-        Err(_) => {
-            say(b"opaled: ring refused\n");
-            return device;
-        }
+    let Ok(porteur) = Porteur::open(gpu, Reglages::SILEX) else {
+        say(b"opaled: ring refused\n");
+        return Err(device);
     };
     say(b"opaled: venus ring shared with the host\n");
+    Ok(porteur)
+}
+
+/// Rend la première image, de cette taille, dans `out`. Rend les mots de
+/// l'issue.
+fn render(gpu: &mut Gpu, lifeline: u64, width: u32, height: u32, out: &mut Partage) -> Words {
+    let device = [image::STATUS_DEVICE, 0, 0, 0];
+    let mut porteur = match open(gpu, lifeline) {
+        Ok(porteur) => porteur,
+        Err(outcome) => return outcome,
+    };
     let mut step: &'static [u8] = b"card";
     #[cfg(feature = "essai-bloque")]
     let mut seen = None;
@@ -305,10 +336,6 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         seen: None,
     };
     say(b"opaled: ready\n");
-    let answer = |words: Words| {
-        // Un appelant mort entre-temps n'attend plus de réponse.
-        let _ = reply(message_info(0, 0, image::LABEL, false), words);
-    };
     // L'issue de la dernière image, tant que personne ne l'a prise.
     let mut outcome: Option<Words> = None;
     loop {
@@ -334,6 +361,13 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
                     bloque::block(&mut gpu, objects);
                 }
             }
+            continue;
+        }
+        if let Some(Seance::Open(width, height)) =
+            image::seance(call.label, call.words, call.handles)
+        {
+            answer([image::STATUS_PENDING, 0, 0, 0]);
+            outcome = Some(seance::run(&mut gpu, lifeline, (width, height)));
             continue;
         }
         let Some(handle) = handle else {

@@ -1,5 +1,27 @@
 # Journal des versions d'Opale
 
+## 0.9.0 — 2026-12-25 · « L'écran sans le processeur »
+
+- **Sorties de la carte** (`opale-vulkan`, `sorties.rs`) : la carte copie
+  l'image finie dans des tampons linéaires exportés vers l'hôte, chacun ne
+  recevant que les zones qui lui manquent (la sienne et celles qu'il a
+  manquées). Deux sorties tournent. Aucun pixel ne passe par le processeur.
+- **Séance** (`opale_silex::image` : ouvrir, dessiner, fermer ;
+  `silex/opaled/src/seance.rs`) : la carte reste ouverte d'une image à
+  l'autre, et chaque sortie est offerte au pilote graphique
+  (`OP_BLOB_OFFER`). Le détenteur de l'écran la fait montrer
+  (`OP_SHOW_BLOB`).
+- **L'écran ne change qu'à une présentation** : le pilote de Quartz prend de
+  l'image offerte une copie privée, faite par la carte. Ce qu'`opaled` écrit
+  ensuite dans une sortie ne se voit pas.
+- **`Bureau`** (`opale-silex`) : une scène d'essai de quatre images, une
+  fenêtre qui se déplace, comparée au pixel à la carte logicielle par
+  `opale-banc bureau` et par le scénario `gpu-opale-bureau` de Quartz.
+- `opale_scene::gather` est publique (les sorties tiennent leur retard avec
+  la même règle que la scène) ; `Scene::repaint` refait tout l'écran.
+- Un tampon que l'hôte annonce plus petit que demandé est refusé, et c'est
+  essayé.
+
 ## 0.8.1 — 2026-12-25 · « La commande qui attend »
 
 - **Binaires d'essai** (`OPALE_ESSAI=bloque silex/construire.sh`) pour les

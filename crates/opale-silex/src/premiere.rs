@@ -49,6 +49,14 @@ fn place(width: u32, height: u32) -> Rect {
     Rect::new(middle(width, WIDTH), middle(height, HEIGHT), WIDTH, HEIGHT)
 }
 
+/// Les pixels de la surface, ligne par ligne.
+#[must_use]
+pub fn pixels() -> Vec<u32> {
+    (0..HEIGHT)
+        .flat_map(|y| (0..WIDTH).map(move |x| texel(x, y)))
+        .collect()
+}
+
 /// Fait composer la première image par cette carte, sur tout son écran.
 ///
 /// # Errors
@@ -57,13 +65,7 @@ fn place(width: u32, height: u32) -> Rect {
 pub fn compose(carte: &mut impl Carte) -> Result<Stats, RenduError> {
     let (width, height) = carte.size();
     let surface = SurfaceId::system(0);
-    let mut pixels = Vec::new();
-    for y in 0..HEIGHT {
-        for x in 0..WIDTH {
-            pixels.push(texel(x, y));
-        }
-    }
-    carte.upload(surface, WIDTH, HEIGHT, &pixels)?;
+    carte.upload(surface, WIDTH, HEIGHT, &pixels())?;
     let mut scene = Scene::new(width, height, BACKGROUND);
     scene
         .push(Layer {

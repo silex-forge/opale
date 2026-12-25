@@ -1481,3 +1481,193 @@ fn the_time_of_the_caller_is_not_charged_to_the_host() {
     assert!(!carte.lost());
     render(&mut carte, &scene.frame()).unwrap();
 }
+
+/// Les zones d'une copie de l'écran vers un tampon : le tampon, puis pour
+/// chaque zone (décalage, pixels par ligne, x, y, largeur, hauteur).
+fn copied(command: &[u8]) -> (u64, Vec<(u64, u32, Rect)>) {
+    let wide = |at: usize| u64::from_le_bytes(command[at..at + 8].try_into().unwrap());
+    let zones = command[48..]
+        .chunks_exact(56)
+        .map(|r| {
+            let at = |i| word(r, i);
+            let zone = Rect::new(at(8).cast_signed(), at(9).cast_signed(), at(11), at(12));
+            (u64::from(at(0)) | u64::from(at(1)) << 32, at(2), zone)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(wide(40), zones.len() as u64);
+    (wide(28), zones)
+}
+
+/// La dernière copie vers un tampon reçue depuis ce rang du journal.
+fn last_copy(carte: &mut CarteVulkan<&mut Docile>, since: usize) -> (u64, Vec<(u64, u32, Rect)>) {
+    copied(
+        carte
+            .transport()
+            .of(VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT, since)
+            .last()
+            .expect("aucune copie"),
+    )
+}
+
+/// Rend l'image de la scène et la dit rendue ; rend le rang d'avant.
+fn show(carte: &mut CarteVulkan<&mut Docile>, scene: &mut Scene) -> usize {
+    let since = carte.transport().log.len();
+    render(carte, &scene.frame()).unwrap();
+    scene.done();
+    since
+}
+
+#[test]
+fn each_output_receives_from_the_card_only_the_zones_it_lacks() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let held = carte.used();
+    assert_eq!(carte.stride(), 256, "32 pixels de 4 octets, arrondis");
+    assert_eq!((carte.output(), carte.outputs().count()), (None, 0));
+    carte.open_outputs(2).unwrap();
+    // 32 lignes de 256 octets, arrondies à la page par l'hôte, deux fois.
+    assert_eq!(carte.used() - held, 2 * 8192);
+    let resources: Vec<u32> = carte.outputs().collect();
+    assert_eq!(resources, [0x101, 0x102]);
+    assert_eq!(carte.output(), None, "rien de montré encore");
+    assert_eq!(carte.transport().exported.len(), 2);
+
+    let whole = Rect::new(0, 0, 32, 32);
+    let mut scene = scene();
+    // Première image : la première sortie reçoit tout l'écran.
+    let since = show(&mut carte, &mut scene);
+    let (first, zones) = last_copy(&mut carte, since);
+    assert_eq!(zones, [(0, 64, whole)]);
+    assert_eq!(carte.output(), Some(0x101));
+    // Deuxième : la seconde n'a jamais servi, elle reçoit tout aussi.
+    let small = Rect::new(4, 4, 8, 8);
+    scene.damage(lid(2), Rect::new(0, 0, 8, 8)).unwrap();
+    let since = show(&mut carte, &mut scene);
+    let (second, zones) = last_copy(&mut carte, since);
+    assert_ne!(first, second);
+    assert_eq!(zones, [(0, 64, whole)]);
+    assert_eq!(carte.output(), Some(0x102));
+    // Troisième : la première a manqué l'image d'avant et celle-ci.
+    scene
+        .damage(LayerId::system(3), Rect::new(0, 0, 8, 8))
+        .unwrap();
+    let since = show(&mut carte, &mut scene);
+    let (third, zones) = last_copy(&mut carte, since);
+    assert_eq!(third, first);
+    assert_eq!(
+        zones,
+        [
+            (4 * 256 + 4 * 4, 64, small),
+            (16 * 256 + 16 * 4, 64, Rect::new(16, 16, 8, 8))
+        ]
+    );
+    assert_eq!(carte.output(), Some(0x101));
+    // Une image vide ne touche à rien, et la sortie reste la même.
+    let since = show(&mut carte, &mut scene);
+    assert_eq!(carte.transport().log.len(), since);
+    assert_eq!(carte.output(), Some(0x101));
+    carte.close().unwrap();
+}
+
+#[test]
+fn an_image_that_fails_leaves_its_zones_to_every_output() {
+    // Une image complète sur chaque sortie, puis une image refusée par
+    // l'hôte à chaque rang : la sortie montrée ne change pas, et l'image
+    // suivante recopie la zone.
+    for rank in 0..64 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.open_outputs(2).unwrap();
+        let mut scene = scene();
+        show(&mut carte, &mut scene);
+        scene.damage(lid(2), Rect::new(0, 0, 8, 8)).unwrap();
+        show(&mut carte, &mut scene);
+        scene.damage(lid(2), Rect::new(0, 0, 8, 8)).unwrap();
+        arm(&mut carte, rank);
+        let failed = render(&mut carte, &scene.frame()).is_err();
+        disarm(&mut carte);
+        if !failed {
+            assert!(rank >= 5, "l'image n'a pas été refusée au rang {rank}");
+            return;
+        }
+        assert_eq!(carte.output(), Some(0x102), "rang {rank}");
+        // La scène a tout oublié de sa zone : la sortie, non.
+        scene.done();
+        scene
+            .damage(LayerId::system(3), Rect::new(0, 0, 1, 1))
+            .unwrap();
+        let since = show(&mut carte, &mut scene);
+        let (_, zones) = last_copy(&mut carte, since);
+        let missing = zones
+            .iter()
+            .any(|(_, _, z)| z.contains(&Rect::new(4, 4, 8, 8)));
+        assert!(missing, "rang {rank} : {zones:?}");
+        assert_eq!(carte.output(), Some(0x101), "rang {rank}");
+        carte.close().unwrap();
+    }
+    panic!("l'image échoue sans fin");
+}
+
+#[test]
+fn outputs_are_judged_like_everything_else() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    assert_eq!(carte.open_outputs(0), Err(CarteError::Size));
+    assert_eq!(
+        carte.open_outputs(opale_vulkan::MAX_OUTPUTS + 1),
+        Err(CarteError::Size)
+    );
+    carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+    assert_eq!(carte.open_outputs(1), Err(CarteError::Sequence));
+    carte.end().unwrap();
+    assert_eq!(carte.open_outputs(1), Err(CarteError::Sequence));
+    carte.present().unwrap();
+    assert_eq!(carte.transport().exported.len(), 0);
+    carte.open_outputs(1).unwrap();
+    assert_eq!(carte.open_outputs(1), Err(CarteError::Sequence), "une fois");
+    // Une seule sortie : c'est toujours elle.
+    for _ in 0..2 {
+        carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+        carte.end().unwrap();
+        carte.present().unwrap();
+        assert_eq!(carte.output(), Some(0x101));
+    }
+    drop(carte);
+
+    // Le même numéro pour deux sorties, ou le numéro nul : l'hôte ment.
+    for (same, count) in [(0x100, 2), (0, 1)] {
+        let mut host = Docile::new();
+        host.same_resource = Some(same);
+        let mut carte = open(&mut host);
+        assert_eq!(carte.open_outputs(count), Err(CarteError::Device));
+        assert_eq!(carte.outputs().count(), 0);
+    }
+
+    // Le budget : l'écran, son relais et le transfert y tiennent, une
+    // sortie aussi, pas deux ; ce qui est refusé n'est pas compté.
+    let mut host = Docile::new();
+    let mut carte =
+        CarteVulkan::new(&mut host, 32, 32, STAGING, 8192 + STAGING as u64 + 8192).unwrap();
+    assert_eq!(carte.open_outputs(2), Err(CarteError::Budget));
+    assert_eq!(carte.transport().exported.len(), 1);
+    assert_eq!(carte.used(), 8192 + STAGING as u64 + 8192);
+    carte.close().unwrap();
+
+    // Un tampon annoncé plus petit que l'image : la carte écrirait au-delà.
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.transport().buffer_missing = 4096;
+    assert_eq!(carte.open_outputs(1), Err(CarteError::Device));
+    assert_eq!(carte.transport().exported.len(), 0);
+    carte.close().unwrap();
+
+    // Sans réponse du porteur, la carte est perdue : plus rien ne part.
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    // Création du tampon, exigences, mémoire, liaison, puis l'exportation.
+    carte.transport().fail_at = Some(4);
+    assert_eq!(carte.open_outputs(1), Err(CarteError::Device));
+    assert!(carte.lost());
+    carte.close().unwrap();
+    assert_eq!(host.after_timeout, 0);
+}

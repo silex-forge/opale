@@ -1,15 +1,25 @@
-//! Protocole **provisoire** de la première image : ce que le détenteur de
-//! l'écran demande à `opaled`.
-//!
-//! Le moteur de rendu n'a pas l'écran (le pilote graphique le lui
-//! refuse) : il rend, relit, et remet les pixels à qui tient l'écran, dans
-//! une mémoire que celui-ci lui confie. Ce protocole ne porte qu'une
-//! demande, et disparaîtra quand la scène de Jaspe passera par
+//! Protocole **provisoire** : ce que le détenteur de l'écran demande à
+//! `opaled`. Il disparaîtra quand la scène de Jaspe passera par
 //! `opale-wire`.
+//!
+//! Le moteur de rendu n'a pas l'écran (le pilote graphique le lui refuse).
+//! Deux chemins :
+//!
+//! - **par copie** : il rend, relit, et remet les pixels à qui tient
+//!   l'écran, dans une mémoire que celui-ci lui confie ;
+//! - **sans copie** : une séance garde la carte ouverte ; chaque image est
+//!   dans une sortie de la carte, dont il dit la ressource, et le
+//!   détenteur demande au pilote graphique de la montrer telle quelle.
 //!
 //! | Demande | Mots, joints | Réponse |
 //! |---|---|---|
 //! | une image | [`OP_FRAME`], largeur, hauteur, 0, et **une poignée** : la mémoire où écrire | [`STATUS_PENDING`] : demande prise, ou un refus |
+//! | ouvrir une séance | [`OP_OPEN`], largeur, hauteur, 0 | [`STATUS_PENDING`], ou un refus |
+//! | — son issue | [`OP_RESULT`] | état, images de la séance, 0, 0 |
+//! | l'image suivante | [`OP_DRAW`], 0, 0, 0 | [`STATUS_PENDING`], ou un refus |
+//! | — son issue | [`OP_RESULT`] | état, ressource, zone changée (rectangle du protocole d'écran), durée du rendu en microsecondes |
+//! | fermer la séance | [`OP_CLOSE`], 0, 0, 0 | [`STATUS_PENDING`], ou un refus |
+//! | — son issue | [`OP_RESULT`] | état, 0, 0, 0 : tout est rendu à la carte |
 //! | l'issue | [`OP_RESULT`], 0, 0, 0 | état, largeur, hauteur, commandes Venus exécutées |
 //!
 //! Basalte n'a pas de réponse différée : la demande est prise aussitôt,
@@ -25,6 +35,12 @@ pub const LABEL: u32 = 0x4F50_0001;
 pub const OP_FRAME: u64 = 1;
 /// Demande : l'issue de la dernière image demandée.
 pub const OP_RESULT: u64 = 2;
+/// Demande : ouvrir une séance.
+pub const OP_OPEN: u64 = 3;
+/// Demande : rendre l'image suivante de la séance.
+pub const OP_DRAW: u64 = 4;
+/// Demande : fermer la séance.
+pub const OP_CLOSE: u64 = 5;
 
 /// État : image rendue et écrite.
 pub const STATUS_OK: u64 = 0;
@@ -67,16 +83,52 @@ pub const fn frame(
     if label != LABEL || op != OP_FRAME || rest != 0 || handles != 1 {
         return Err(STATUS_BAD_REQUEST);
     }
-    if width == 0 || height == 0 || width > MAX_SIDE as u64 || height > MAX_SIDE as u64 {
+    let Some((width, height)) = side(width, height) else {
         return Err(STATUS_BAD_REQUEST);
-    }
-    // Bornés ci-dessus : les deux tiennent dans 32 bits.
-    #[allow(clippy::cast_possible_truncation)]
-    let (width, height) = (width as u32, height as u32);
+    };
     if memory < bytes(width, height) {
         return Err(STATUS_BAD_REQUEST);
     }
     Ok((width, height))
+}
+
+/// Une demande de séance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seance {
+    /// L'ouvrir sur un écran de cette taille.
+    Open(u32, u32),
+    /// L'image suivante.
+    Draw,
+    /// La fermer.
+    Close,
+}
+
+/// La demande de séance que disent ces mots ; rien si ce n'en est pas
+/// exactement une.
+#[must_use]
+pub const fn seance(label: u32, words: [u64; 4], handles: u8) -> Option<Seance> {
+    if label != LABEL || handles != 0 {
+        return None;
+    }
+    match words {
+        [OP_OPEN, width, height, 0] => match side(width, height) {
+            Some((width, height)) => Some(Seance::Open(width, height)),
+            None => None,
+        },
+        [OP_DRAW, 0, 0, 0] => Some(Seance::Draw),
+        [OP_CLOSE, 0, 0, 0] => Some(Seance::Close),
+        _ => None,
+    }
+}
+
+/// Une taille d'image, si aucun côté n'est nul ni démesuré.
+const fn side(width: u64, height: u64) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 || width > MAX_SIDE as u64 || height > MAX_SIDE as u64 {
+        return None;
+    }
+    // Bornés ci-dessus : les deux tiennent dans 32 bits.
+    #[allow(clippy::cast_possible_truncation)]
+    Some((width as u32, height as u32))
 }
 
 /// Vrai si c'est exactement la demande de l'issue.

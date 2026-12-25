@@ -16,6 +16,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "essai-bureau")]
+mod bureau;
+
 use basalte_sys::heap::{ProcessHeap, heap_words};
 use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, Rights, clock_now, handle_duplicate, memory_create, message_info,
@@ -226,6 +229,8 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         .decimal(done.pixels)
         .text(b" pixels\n")
         .say();
+    #[cfg(feature = "essai-bureau")]
+    bureau::play(&mut buffer, width, height);
     #[cfg(feature = "essai-bloque")]
     {
         let (mut worst, mut failed, mut done) = (0_u64, 0_u64, 0_u64);

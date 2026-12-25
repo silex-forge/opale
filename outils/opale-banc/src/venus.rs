@@ -241,6 +241,15 @@ impl Transport for Session {
         Mapping::card(&fd, len).map_err(|_| TransportError::Memory)
     }
 
+    fn export(&mut self, memory: u64, size: u64) -> std::result::Result<u32, TransportError> {
+        let (resource, _) = self
+            .port
+            .vtest
+            .create_blob(BLOB_TYPE_HOST3D, BLOB_FLAG_MAPPABLE, size, memory)
+            .map_err(|_| TransportError::Memory)?;
+        Ok(resource)
+    }
+
     fn wait(&mut self, micros: u32) {
         std::thread::sleep(Duration::from_micros(u64::from(micros)));
     }

@@ -43,6 +43,23 @@ fn area(rect: &Rect) -> u64 {
     u64::from(rect.w).saturating_mul(u64::from(rect.h))
 }
 
+/// Ajoute une zone à une liste de zones : rien si elle y est déjà ; celles
+/// qu'elle couvre partent ; au-delà de [`MAX_DAMAGE`], toutes sont fondues
+/// dans leur rectangle englobant.
+pub fn gather(zones: &mut Vec<Rect>, zone: Rect) {
+    if zone.is_empty() || zones.iter().any(|z| z.contains(&zone)) {
+        return;
+    }
+    zones.retain(|z| !zone.contains(z));
+    if zones.len() >= MAX_DAMAGE {
+        let all = zones.iter().fold(zone, |all, z| all.union(z));
+        zones.clear();
+        zones.push(all);
+    } else {
+        zones.push(zone);
+    }
+}
+
 /// Un rectangle en pixels entiers ; `x` et `y` peuvent être négatifs (une
 /// couche peut dépasser de l'écran).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -540,6 +557,11 @@ impl Scene {
         !self.damage.is_empty()
     }
 
+    /// Tout l'écran est à recomposer : ce que la carte en portait est perdu.
+    pub fn repaint(&mut self) {
+        self.mark(self.screen);
+    }
+
     /// Retient une zone abîmée (rognée à l'écran).
     fn mark(&mut self, rect: Rect) {
         let rect = rect.intersect(&self.screen);
@@ -550,17 +572,7 @@ impl Scene {
         // contenu dans une zone qu'une image partie est en train de rendre
         // n'est pas dans cette image, et `done` ne doit pas l'effacer.
         self.epoch = self.epoch.wrapping_add(1);
-        if self.damage.iter().any(|d| d.contains(&rect)) {
-            return;
-        }
-        self.damage.retain(|d| !rect.contains(d));
-        if self.damage.len() >= MAX_DAMAGE {
-            let all = self.damage.iter().fold(rect, |all, d| all.union(d));
-            self.damage.clear();
-            self.damage.push(all);
-        } else {
-            self.damage.push(rect);
-        }
+        gather(&mut self.damage, rect);
     }
 
     fn check(layer: &Layer) -> Result<(), SceneError> {

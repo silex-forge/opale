@@ -139,6 +139,12 @@ pub struct Docile {
     pub waits: u64,
     /// Ce que l'hôte annonce de plus que demandé pour un tampon.
     pub buffer_extra: u64,
+    /// Octets que l'hôte annonce en moins pour chaque tampon.
+    pub buffer_missing: u64,
+    /// Les mémoires exportées, et le numéro que toutes reçoivent (sinon,
+    /// des numéros distincts).
+    pub exported: Vec<(u64, u64)>,
+    pub same_resource: Option<u32>,
     /// Passes de rendu : (poignée, garde le contenu, dépendance externe
     /// écriture de cible → lecture et écriture de cible).
     passes: Vec<(u64, bool, bool)>,
@@ -202,6 +208,9 @@ impl Docile {
             frozen: false,
             waits: 0,
             buffer_extra: 0,
+            buffer_missing: 0,
+            exported: Vec::new(),
+            same_resource: None,
             passes: Vec::new(),
             pass: 0,
             framebuffer_pass: Vec::new(),
@@ -442,7 +451,11 @@ impl Docile {
                     .map(|c| u64::from_le_bytes(c[40..48].try_into().unwrap()))
                     .unwrap();
                 let mut reply = words(&[kind.cast_unsigned(), 1, 0]);
-                reply.extend((create.next_multiple_of(4096) + self.buffer_extra).to_le_bytes());
+                reply.extend(
+                    (create.next_multiple_of(4096) + self.buffer_extra)
+                        .saturating_sub(self.buffer_missing)
+                        .to_le_bytes(),
+                );
                 reply.extend(4096u64.to_le_bytes());
                 reply.extend(words(&[1]));
                 reply
@@ -733,6 +746,16 @@ impl Transport for Docile {
             return Err(TransportError::Timeout);
         }
         Ok(Memory(vec![0; usize::try_from(size).unwrap()]))
+    }
+    fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        self.map(memory, size)?;
+        assert!(
+            self.exported.iter().all(|(m, _)| *m != memory),
+            "mémoire exportée deux fois"
+        );
+        self.exported.push((memory, size));
+        let rank = u32::try_from(self.exported.len()).unwrap();
+        Ok(self.same_resource.unwrap_or(0x100 + rank))
     }
     fn now(&mut self) -> u64 {
         self.clock

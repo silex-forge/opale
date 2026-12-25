@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use opale_silex::image::{
-    LABEL, MAX_SIDE, OP_FRAME, OP_RESULT, STATUS_BAD_REQUEST, bytes, frame, result,
+    LABEL, MAX_SIDE, OP_CLOSE, OP_DRAW, OP_FRAME, OP_OPEN, OP_RESULT, STATUS_BAD_REQUEST, Seance,
+    bytes, frame, result, seance,
 };
 
 const BAD: Result<(u32, u32), u64> = Err(STATUS_BAD_REQUEST);
@@ -62,4 +63,38 @@ fn the_outcome_is_asked_exactly() {
     assert!(!result(LABEL, [OP_RESULT, 0, 1, 0], 0));
     assert!(!result(LABEL, [OP_RESULT, 0, 0, 1], 0));
     assert!(!result(LABEL, [OP_RESULT, 0, 0, 0], 1));
+}
+
+#[test]
+fn a_session_is_asked_exactly() {
+    assert_eq!(
+        seance(LABEL, [OP_OPEN, 1280, 800, 0], 0),
+        Some(Seance::Open(1280, 800))
+    );
+    assert_eq!(seance(LABEL, [OP_DRAW, 0, 0, 0], 0), Some(Seance::Draw));
+    assert_eq!(seance(LABEL, [OP_CLOSE, 0, 0, 0], 0), Some(Seance::Close));
+    for op in [OP_OPEN, OP_DRAW, OP_CLOSE] {
+        let good = if op == OP_OPEN {
+            [op, 1280, 800, 0]
+        } else {
+            [op, 0, 0, 0]
+        };
+        assert_eq!(seance(LABEL ^ 1, good, 0), None);
+        assert_eq!(seance(LABEL, good, 1), None);
+        let [_, a, b, _] = good;
+        assert_eq!(seance(LABEL, [op, a, b, 1], 0), None);
+    }
+    for size in [
+        (0, 800),
+        (1280, 0),
+        (4097, 1),
+        (1, 4097),
+        (1 << 32 | 16, 16),
+    ] {
+        assert_eq!(seance(LABEL, [OP_OPEN, size.0, size.1, 0], 0), None);
+    }
+    assert_eq!(seance(LABEL, [OP_DRAW, 1, 0, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_CLOSE, 0, 1, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_FRAME, 1280, 800, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_RESULT, 0, 0, 0], 0), None);
 }
