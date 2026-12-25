@@ -13,7 +13,7 @@ use crate::{CALL_NS, FRAME_NS, GPU, ask, fail};
 static TEST_BUILD: [u8; 41] = *b"QUARTZ-TEST-BUILD: presente essai-bureau\n";
 
 /// Ce que l'écran montre avant et après la séance, et chaque image.
-const HOLD_NS: u64 = 8_000_000_000;
+const HOLD_NS: u64 = 5_000_000_000;
 
 const DRAW: Words = [image::OP_DRAW, 0, 0, 0];
 

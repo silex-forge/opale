@@ -13,8 +13,8 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.9.0** — Opale rend des images sur Silex, sous QEMU, et la carte
-les porte à l'écran sans le processeur (section « La première image sur
+**État : 0.10.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
 « de la 0.7.2 ») : synchronisation et compatibilité des passes d'après la
@@ -1063,7 +1063,8 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   des seules zones changées.
 - **L'image quitte l'écran avec son offre** : séance fermée ou moteur mort,
   le pilote remontre l'image 2D du détenteur de l'écran.
-- La séance tient sa mémoire jusqu'au bout : 24 383 Kio en 1280 × 800,
+- La séance tient sa mémoire jusqu'au bout : 31 696 Kio en 1280 × 800 pour
+  le bureau d'essai,
   tampon de téléversement de 8 Mio compris.
 
 ### Construire et jouer
@@ -1093,7 +1094,8 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
 - `gpu-opale-sans` : sur une carte sans accélération, la même capture, par
   la carte logicielle.
 - `gpu-opale-bureau` (2026-12-25, binaires `OPALE_ESSAI=bureau`, référence
-  `opale-banc bureau`) : quatre images d'une fenêtre qui se déplace,
+  `opale-banc bureau`) : six images d'un bureau (fond, trois fenêtres dont
+  une translucide et une qui sort de l'écran, panneau et invite du système),
   montrées par les deux sorties tour à tour, chacune **identique au pixel**
   à sa référence ; le moteur écrit ensuite dans ses deux sorties sans que
   personne présente, l'écran ne change pas ; séance fermée, puis moteur
@@ -1102,7 +1104,8 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
 ### Ce qui ne l'est pas
 
 - Pas de cadence tenue ni de synchronisation avec l'affichage ; une seule
-  taille ; aucune scène de Jaspe.
+  taille ; la scène est celle d'Opale, pas encore celle de Jaspe (OJ-11 dans
+  les demandes à Jaspe).
 - `opaled` ne vérifie pas que l'hôte rend sur une carte matérielle (le
   banc de l'hôte, lui, le vérifie).
 - `opaled` sert quiconque tient un point d'appel vers lui, et ne détruit

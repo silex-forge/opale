@@ -1,5 +1,19 @@
 # Journal des versions d'Opale
 
+## 0.10.0 — 2026-12-25 · « Un bureau, enfin »
+
+- **Le bureau d'essai devient un bureau** (`opale-silex`, `bureau.rs`) : un
+  fond, trois fenêtres de trois applications (deux opaques, une
+  translucide ; une sort de l'écran), puis le système devant tout, dans
+  l'ordre des couches de Jaspe 0.76.0 : panneau, et une invite par moments.
+  Les identifiants viennent du registre, un client par fenêtre.
+- **Six images**, chacune ne refaisant que ce qui a changé : une fenêtre
+  translucide se déplace, une autre passe devant, une ligne change dans la
+  troisième (7 146 pixels sur 1 024 000), l'invite paraît, une fenêtre pâlit
+  et passe devant les autres, sous l'invite.
+- **Jugées au pixel** contre la carte logicielle, sur la carte de l'hôte
+  (`opale-banc bureau`) et sur l'écran de Silex (`gpu-opale-bureau`).
+
 ## 0.9.0 — 2026-12-25 · « L'écran sans le processeur »
 
 - **Sorties de la carte** (`opale-vulkan`, `sorties.rs`) : la carte copie

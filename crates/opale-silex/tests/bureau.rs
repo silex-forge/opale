@@ -10,10 +10,10 @@
 )]
 
 use opale_rendu::FausseCarte;
-use opale_scene::Rect;
+use opale_scene::{LayerId, Rect};
 use opale_silex::bureau::{Bureau, IMAGES};
 
-const SIZE: (u32, u32) = (640, 400);
+const SIZE: (u32, u32) = (320, 200);
 
 /// L'image de ce rang, composée par une carte neuve qui a joué toutes les
 /// précédentes dans une autre : ici, sur une carte où la suite commence.
@@ -68,11 +68,118 @@ fn every_image_redrawn_by_zones_is_the_image_redrawn_whole() {
 fn an_image_the_card_refuses_stays_the_next_one() {
     let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
     let mut bureau = Bureau::new(&mut carte).unwrap();
-    bureau.draw(&mut carte).unwrap();
-    // Une carte d'une autre taille : l'image n'y tient pas.
+    // Une carte d'une autre taille, qui n'a aucune des surfaces : l'image
+    // n'y tient pas, quel que soit ce qu'elle change.
     let mut other = FausseCarte::new(8, 8).unwrap();
-    assert!(bureau.draw(&mut other).is_err());
-    assert_eq!(bureau.next(), 1);
-    bureau.draw(&mut carte).unwrap();
-    assert_eq!(carte.pixels(), fresh(1));
+    for rank in 0..IMAGES {
+        assert!(bureau.draw(&mut other).is_err());
+        assert_eq!(bureau.next(), rank);
+        bureau.draw(&mut carte).unwrap();
+        assert_eq!(carte.pixels(), fresh(rank), "image {rank}");
+    }
+}
+
+/// Le rectangle à l'écran de la couche du système de ce rang.
+fn system(bureau: &Bureau, rank: u32) -> Option<Rect> {
+    let id = LayerId::system(rank);
+    let layers = bureau.scene().layers();
+    layers.iter().find(|l| l.id == id).map(|l| l.rect)
+}
+
+/// Les pixels de ce rectangle.
+fn cut(pixels: &[u32], rect: Rect) -> Vec<u32> {
+    let left = usize::try_from(rect.x).unwrap();
+    let top = usize::try_from(rect.y).unwrap();
+    (top..top + rect.h as usize)
+        .flat_map(|y| pixels[y * SIZE.0 as usize + left..][..rect.w as usize].to_vec())
+        .collect()
+}
+
+#[test]
+fn the_scene_has_what_a_desktop_has() {
+    let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+    let mut bureau = Bureau::new(&mut carte).unwrap();
+    let screen = Rect::new(0, 0, SIZE.0, SIZE.1);
+    let mut panel = None;
+    let mut prompt = None;
+    let mut orders = Vec::new();
+    for rank in 0..IMAGES {
+        bureau.draw(&mut carte).unwrap();
+        let layers = bureau.scene().layers();
+        // Fond, trois fenêtres d'applications différentes, puis le système.
+        let owners: Vec<_> = layers.iter().filter_map(|l| l.id.owner()).collect();
+        assert_eq!(owners.len(), 4, "image {rank}");
+        for (at, owner) in owners.iter().enumerate() {
+            assert!(!owners[..at].contains(owner), "deux couches d'un client");
+        }
+        assert!(layers[..4].iter().all(|l| !l.system));
+        assert!(layers[4..].iter().all(|l| l.system));
+        if !orders.contains(&owners) {
+            orders.push(owners);
+        }
+        // Une fenêtre sort de l'écran : elle est découpée.
+        assert!(layers.iter().any(|l| !screen.contains(&l.rect)));
+        // Le panneau est là, le même, quoi que fassent les applications.
+        let seen = cut(carte.pixels(), system(&bureau, 0).unwrap());
+        assert_eq!(*panel.get_or_insert_with(|| seen.clone()), seen);
+        // L'invite du système aussi, tant qu'elle est montrée : une fenêtre
+        // passée devant les autres reste derrière elle.
+        if let Some(rect) = system(&bureau, 1) {
+            let seen = cut(carte.pixels(), rect);
+            assert!(
+                layers[..4]
+                    .iter()
+                    .skip(1)
+                    .any(|l| !l.rect.intersect(&rect).is_empty()),
+                "rien sous l'invite"
+            );
+            let (count, first) = prompt.get_or_insert_with(|| (0, seen.clone()));
+            *count += 1;
+            assert_eq!(*first, seen);
+        }
+    }
+    assert!(orders.len() >= 2, "l'ordre des fenêtres ne change jamais");
+    assert!(prompt.is_some_and(|(count, _)| count >= 2));
+    // À la dernière, la fenêtre passée devant les autres touche l'invite.
+    let front = bureau.scene().layers()[3];
+    let shown = system(&bureau, 1).unwrap();
+    assert!(!front.rect.intersect(&shown).is_empty());
+    assert!(front.opacity < 255, "et elle est translucide");
+}
+
+#[test]
+fn a_translucent_window_shows_what_is_behind_it() {
+    let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+    let mut bureau = Bureau::new(&mut carte).unwrap();
+    // La même fenêtre, au même pixel d'elle-même, d'une image à l'autre :
+    // ce qu'on y voit dépend de ce qu'elle recouvre.
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        bureau.draw(&mut carte).unwrap();
+        let front = bureau.scene().layers()[3];
+        let middle = Rect::new(
+            front.rect.x + 8,
+            front.rect.y + i32::try_from(front.rect.h / 2).unwrap(),
+            32,
+            16,
+        );
+        seen.push((front.id, cut(carte.pixels(), middle)));
+    }
+    assert_eq!(seen[0].0, seen[1].0);
+    assert_ne!(seen[0].1, seen[1].1);
+}
+
+#[test]
+fn a_change_inside_a_window_redraws_that_zone_alone() {
+    let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+    let mut bureau = Bureau::new(&mut carte).unwrap();
+    let mut smallest = u64::MAX;
+    for _ in 0..IMAGES {
+        smallest = smallest.min(bureau.draw(&mut carte).unwrap().stats.pixels);
+    }
+    let screen = u64::from(SIZE.0) * u64::from(SIZE.1);
+    assert!(
+        smallest * 20 < screen,
+        "{smallest} pixels au moins par image"
+    );
 }
