@@ -25,6 +25,7 @@ fn layer(id: u32, rect: Rect, content: Content) -> Layer {
         opacity: 255,
         system: false,
         material: Material::None,
+        shadow: None,
     }
 }
 

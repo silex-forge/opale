@@ -1,7 +1,7 @@
 //! La géométrie des tirages : des pixels entiers aux flottants que lisent
 //! les nuanceurs. Fonctions pures.
 
-use opale_scene::Rect;
+use opale_scene::{Reach, Rect};
 
 /// Un entier d'écran (au plus 16 384, `opale_rendu::MAX_SIDE`) en
 /// flottant, exactement.
@@ -52,6 +52,37 @@ pub fn taps(from: u32, length: u32, size: u32) -> [f32; 4] {
     ]
 }
 
+/// Le rectangle d'un tirage, en pixels depuis le coin de `corner`
+/// (`x, y, largeur, hauteur`) : le centre d'un pixel tombe à son rang plus
+/// un demi. Les écarts sont ceux d'un porteur rogné autour de l'écran : ils
+/// tiennent dans un flottant.
+#[must_use]
+pub fn since(dst: Rect, corner: Rect) -> [f32; 4] {
+    let gap = |to: i32, from: i32| {
+        let gap = i64::from(to).saturating_sub(i64::from(from));
+        let size = small(u32::try_from(gap.unsigned_abs()).unwrap_or(u32::MAX));
+        if gap < 0 { -size } else { size }
+    };
+    [
+        gap(dst.x, corner.x),
+        gap(dst.y, corner.y),
+        small(dst.w),
+        small(dst.h),
+    ]
+}
+
+/// Les paramètres d'une ombre : taille du porteur, inverse de la portée,
+/// force.
+#[must_use]
+pub fn shadow(caster: Rect, reach: Reach, strength: u8) -> [f32; 4] {
+    [
+        small(caster.w),
+        small(caster.h),
+        1.0 / small(reach.pixels()),
+        f32::from(strength),
+    ]
+}
+
 /// Une couleur `0xAARRGGBB` en flottants rouge, vert, bleu, alpha.
 #[must_use]
 pub fn colour(color: u32) -> [f32; 4] {
@@ -69,4 +100,22 @@ pub fn push(rect: [f32; 4], uv: [f32; 4], color: [f32; 4]) -> [u8; 48] {
         chunk.copy_from_slice(&value.to_le_bytes());
     }
     block
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shadow_counts_its_pixels_from_its_caster() {
+        let caster = Rect::new(-64, 20, 300, 40);
+        assert_eq!(
+            since(Rect::new(10, 5, 7, 9), caster),
+            [74.0, -15.0, 7.0, 9.0]
+        );
+        assert_eq!(
+            shadow(caster, Reach::Medium, 77),
+            [300.0, 40.0, 0.03125, 77.0]
+        );
+    }
 }

@@ -170,6 +170,46 @@ fn a_translucent_window_shows_what_is_behind_it() {
 }
 
 #[test]
+fn the_windows_and_the_prompt_darken_what_is_around_them() {
+    let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+    let mut bureau = Bureau::new(&mut carte).unwrap();
+    for _ in 0..IMAGES {
+        bureau.draw(&mut carte).unwrap();
+    }
+    let layers = bureau.scene().layers();
+    let shaded: Vec<bool> = layers.iter().map(|l| l.shadow.is_some()).collect();
+    // Fond, trois fenêtres, panneau, invite.
+    assert_eq!(shaded, [false, true, true, true, false, true]);
+    // Le fond, sous une fenêtre, est plus sombre près d'elle que loin.
+    let bare = {
+        let size = Rect::new(0, 0, SIZE.0, SIZE.1);
+        let mut other = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+        let mut alone = bureau.scene().clone();
+        for layer in layers.iter().filter(|l| l.shadow.is_some()) {
+            alone.set_shadow(layer.id, None).unwrap();
+        }
+        bureau.repaint(&mut other).unwrap();
+        alone.repaint();
+        opale_rendu::render(&mut other, &alone.frame()).unwrap();
+        cut(other.pixels(), size)
+    };
+    let light = |pixel: u32| {
+        pixel.to_le_bytes()[..3]
+            .iter()
+            .map(|c| u32::from(*c))
+            .sum::<u32>()
+    };
+    let pairs = || bare.iter().zip(carte.pixels());
+    assert!(pairs().all(|(bare, shaded)| light(*shaded) <= light(*bare)));
+    assert!(
+        pairs()
+            .filter(|(a, b)| light(**b) + 30 < light(**a))
+            .count()
+            > 1000
+    );
+}
+
+#[test]
 fn a_change_inside_a_window_redraws_that_zone_alone() {
     let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
     let mut bureau = Bureau::new(&mut carte).unwrap();

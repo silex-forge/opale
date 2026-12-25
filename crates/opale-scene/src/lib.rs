@@ -282,6 +282,49 @@ pub enum Material {
     Blur,
 }
 
+/// Largeur du dégradé d'une ombre : à cheval sur le bord de ce qui la
+/// porte, moitié dehors, moitié dedans. Des puissances de deux seulement :
+/// les calculs du nuanceur sont alors exacts, et l'image la même sur toute
+/// carte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// 16 pixels.
+    Short,
+    /// 32 pixels.
+    Medium,
+    /// 64 pixels.
+    Long,
+}
+
+impl Reach {
+    /// La plus grande largeur, en pixels.
+    pub const MAX: u32 = 64;
+
+    /// La largeur du dégradé, en pixels.
+    #[must_use]
+    pub const fn pixels(self) -> u32 {
+        match self {
+            Self::Short => 16,
+            Self::Medium => 32,
+            Self::Long => Self::MAX,
+        }
+    }
+}
+
+/// L'ombre portée d'une couche : noire, de la forme de son rectangle,
+/// tirée juste derrière elle et **seulement hors de son rectangle** — une
+/// couche translucide ne s'assombrit pas de sa propre ombre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shadow {
+    /// Force au plus sombre, sur 255 ; multipliée par l'opacité de la
+    /// couche.
+    pub strength: u8,
+    /// Largeur du dégradé.
+    pub reach: Reach,
+    /// De combien de pixels elle est plus bas que la couche.
+    pub drop: u8,
+}
+
 /// Une couche.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layer {
@@ -299,6 +342,63 @@ pub struct Layer {
     pub system: bool,
     /// Son matériau ; une couche du système n'en a pas.
     pub material: Material,
+    /// Son ombre portée. Celle d'une application n'assombrit jamais une
+    /// couche du système ni la bande de confiance.
+    pub shadow: Option<Shadow>,
+}
+
+impl Layer {
+    /// Le rectangle qui porte l'ombre : celui de la couche, descendu.
+    fn caster(&self, shadow: Shadow) -> Rect {
+        Rect {
+            y: self.rect.y.saturating_add(i32::from(shadow.drop)),
+            ..self.rect
+        }
+    }
+
+    /// Jusqu'où va son ombre ; vide si elle n'en a pas.
+    fn halo(&self) -> Rect {
+        let Some(shadow) = self.shadow else {
+            return Rect::default();
+        };
+        if self.rect.is_empty() || self.opacity == 0 || shadow.strength == 0 {
+            return Rect::default();
+        }
+        let caster = self.caster(shadow);
+        let half = i64::from(shadow.reach.pixels() / 2);
+        Rect::from_edges(
+            i64::from(caster.x).saturating_sub(half),
+            i64::from(caster.y).saturating_sub(half),
+            caster.right().saturating_add(half),
+            caster.bottom().saturating_add(half),
+        )
+    }
+
+    /// Tout ce qu'elle peut changer à l'écran : elle et son ombre.
+    fn footprint(&self) -> Rect {
+        self.rect.union(&self.halo())
+    }
+
+    /// Les morceaux de son ombre : au-dessus d'elle, au-dessous, à gauche,
+    /// à droite. L'ombre déborde toujours à gauche, à droite et en bas ; très
+    /// descendue, elle peut commencer plus bas que le haut de la couche, et
+    /// même plus bas que son bas.
+    fn halo_pieces(&self) -> [Rect; 4] {
+        let (halo, own) = (self.halo(), self.rect);
+        if halo.is_empty() {
+            return [Rect::default(); 4];
+        }
+        let (left, top) = (i64::from(halo.x), i64::from(halo.y));
+        let (right, bottom) = (halo.right(), halo.bottom());
+        let (own_left, own_top) = (i64::from(own.x), i64::from(own.y));
+        let (from, to) = (top.max(own_top), own.bottom());
+        [
+            Rect::from_edges(left, top, right, own_top),
+            Rect::from_edges(left, top.max(own.bottom()), right, bottom),
+            Rect::from_edges(left, from, own_left, to),
+            Rect::from_edges(own.right(), from, right, to),
+        ]
+    }
 }
 
 /// Refus de la scène.
@@ -331,12 +431,17 @@ pub enum SceneError {
 pub fn scale(color: u32, opacity: u8) -> u32 {
     let mut out = [0u8; 4];
     for (o, c) in out.iter_mut().zip(color.to_le_bytes()) {
-        let product = u32::from(c)
-            .saturating_mul(u32::from(opacity))
-            .saturating_add(127);
-        *o = u8::try_from(product.checked_div(255).unwrap_or(0)).unwrap_or(u8::MAX);
+        *o = faded(c, opacity);
     }
     u32::from_le_bytes(out)
+}
+
+/// Un canal fois une opacité, arrondi au plus proche.
+fn faded(channel: u8, opacity: u8) -> u8 {
+    let product = u32::from(channel)
+        .saturating_mul(u32::from(opacity))
+        .saturating_add(127);
+    u8::try_from(product.checked_div(255).unwrap_or(0)).unwrap_or(u8::MAX)
 }
 
 fn premultiplied(color: u32) -> bool {
@@ -365,6 +470,15 @@ pub enum Source {
     /// destination, qui est le rectangle visible entier d'une couche de
     /// matériau [`Material::Blur`].
     Blur,
+    /// L'ombre d'un rectangle, là où la destination la montre.
+    Shadow {
+        /// Le rectangle qui la porte, à l'écran.
+        caster: Rect,
+        /// Largeur du dégradé.
+        reach: Reach,
+        /// Force, opacité de la couche déjà appliquée.
+        strength: u8,
+    },
 }
 
 /// Un tirage : un rectangle de l'écran, déjà rogné à sa passe.
@@ -479,12 +593,16 @@ impl Scene {
     /// Là où cette couche se voit : dans l'écran ; hors de la bande de
     /// confiance si elle est d'une application.
     fn seen(&self, layer: &Layer) -> Rect {
-        let area = if layer.system {
+        layer.rect.intersect(&self.area(layer))
+    }
+
+    /// Là où cette couche a le droit de paraître, elle et son ombre.
+    fn area(&self, layer: &Layer) -> Rect {
+        if layer.system {
             self.screen
         } else {
             self.app_area
-        };
-        layer.rect.intersect(&area)
+        }
     }
 
     /// Cette couche est-elle un aplat opaque qui recouvre toute cette zone ?
@@ -645,7 +763,7 @@ impl Scene {
         // refaire, même si la couche neuve ne le touche pas.
         let frosted = self.frosted();
         self.place(layer);
-        self.mark(layer.rect);
+        self.mark(layer.footprint());
         self.refrost(&frosted);
         Ok(())
     }
@@ -654,7 +772,7 @@ impl Scene {
     pub fn remove(&mut self, id: LayerId) -> Result<Layer, SceneError> {
         let frosted = self.frosted();
         let layer = self.layers.remove(self.position(id)?);
-        self.mark(layer.rect);
+        self.mark(layer.footprint());
         self.refrost(&frosted);
         Ok(layer)
     }
@@ -678,8 +796,8 @@ impl Scene {
         Self::check(&after)?;
         *slot = after;
         if after != before {
-            self.mark(before.rect);
-            self.mark(after.rect);
+            self.mark(before.footprint());
+            self.mark(after.footprint());
             self.refrost(&frosted);
         }
         Ok(before)
@@ -701,6 +819,11 @@ impl Scene {
             .map(|_| ())
     }
 
+    /// Donne ou retire son ombre à une couche.
+    pub fn set_shadow(&mut self, id: LayerId, shadow: Option<Shadow>) -> Result<(), SceneError> {
+        self.update(id, |layer| layer.shadow = shadow).map(|_| ())
+    }
+
     /// Change ce qui remplit une couche.
     pub fn set_content(&mut self, id: LayerId, content: Content) -> Result<(), SceneError> {
         self.update(id, |layer| layer.content = content).map(|_| ())
@@ -714,7 +837,7 @@ impl Scene {
         let layer = self.layers.remove(position);
         self.place(layer);
         if self.layers.get(position).map(|l| l.id) != Some(id) {
-            self.mark(layer.rect);
+            self.mark(layer.footprint());
             self.refrost(&frosted);
         }
         Ok(())
@@ -843,6 +966,19 @@ impl Scene {
             if cover.is_some_and(|cover| rank < cover) {
                 continue;
             }
+            if let Some(shadow) = layer.shadow {
+                let open = self.area(layer).intersect(clip);
+                let pieces = layer.halo_pieces().map(|piece| piece.intersect(&open));
+                draws.extend(pieces.iter().filter(|p| !p.is_empty()).map(|dst| Draw {
+                    dst: *dst,
+                    source: Source::Shadow {
+                        caster: layer.caster(shadow),
+                        reach: shadow.reach,
+                        strength: faded(shadow.strength, layer.opacity),
+                    },
+                    system: layer.system,
+                }));
+            }
             let seen = self.seen(layer);
             let dst = seen.intersect(clip);
             if dst.is_empty() || layer.opacity == 0 {
@@ -909,6 +1045,7 @@ mod tests {
             opacity: 255,
             system: false,
             material: Material::None,
+            shadow: None,
         }
     }
 
@@ -978,6 +1115,7 @@ mod tests {
                 opacity: 128,
                 system: false,
                 material: Material::None,
+                shadow: None,
             })
             .unwrap();
         let frame = take(&mut scene);

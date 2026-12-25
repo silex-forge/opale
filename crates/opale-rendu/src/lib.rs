@@ -26,7 +26,7 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use opale_scene::{Draw, Frame, Rect, Source, SurfaceId};
+use opale_scene::{Draw, Frame, Reach, Rect, Source, SurfaceId};
 
 /// Nombre maximal de surfaces qu'une carte garde (quota de la conception).
 pub const MAX_SURFACES: usize = 64;
@@ -78,7 +78,7 @@ pub const DEFAULT_BUDGET: u64 = 256 << 20;
 /// Nombre maximal de passes d'une image.
 pub const MAX_PASSES: usize = opale_scene::MAX_DAMAGE;
 /// Nombre maximal de tirages d'une passe.
-pub const MAX_DRAWS: usize = 2 * opale_scene::MAX_LAYERS;
+pub const MAX_DRAWS: usize = 6 * opale_scene::MAX_LAYERS;
 
 /// Les poids du flou, en 255e : une gaussienne de neuf points dont la somme
 /// est exactement 255, pour qu'une couleur unie reste elle-même. Le flou est
@@ -125,6 +125,39 @@ pub enum Tirage {
         /// Le rectangle flouté, dans la passe.
         dst: Rect,
     },
+    /// `Ombre` : du noir, mélangé, dont l'alpha est `force × x × y`, où `x`
+    /// et `y` valent [`degrade`] le long de chaque axe du rectangle porteur
+    /// (arrondi au plus proche, demis vers le haut).
+    Ombre {
+        /// Destination, dans la passe.
+        dst: Rect,
+        /// Le rectangle qui porte l'ombre ; il peut dépasser de l'écran de
+        /// [`Reach::MAX`] pixels.
+        porteur: Rect,
+        /// Largeur du dégradé, à cheval sur les bords du porteur.
+        portee: Reach,
+        /// Alpha au plus sombre.
+        force: u8,
+    },
+}
+
+/// La part d'ombre, sur 256, d'un pixel à `at` du début d'un porteur long
+/// de `length` : nulle à une demi-portée dehors, la moitié au bord, entière
+/// à une demi-portée dedans, en transition lissée `t² (3 − 2t)`, arrondie
+/// au plus proche (demis vers le haut). Exacte en entiers comme en
+/// flottants : la portée est une puissance de deux.
+#[must_use]
+pub fn degrade(at: i64, length: u32, portee: Reach) -> u32 {
+    let reach = i64::from(portee.pixels());
+    // Du bord le plus proche, positif dedans.
+    let inside = at.min(i64::from(length).saturating_sub(1).saturating_sub(at));
+    let t = inside.saturating_add(reach / 2).clamp(0, reach);
+    let cube = reach.saturating_pow(3);
+    let smooth = t
+        .saturating_pow(2)
+        .saturating_mul(reach.saturating_mul(3).saturating_sub(t.saturating_mul(2)));
+    let scaled = smooth.saturating_mul(256).saturating_add(cube / 2);
+    u32::try_from(scaled.checked_div(cube).unwrap_or(0)).unwrap_or(0)
 }
 
 /// Refus d'une carte.
@@ -301,6 +334,26 @@ fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
     let dst = draw.dst;
     match draw.source {
         Source::Blur => (None, Some(Tirage::Flou { dst })),
+        Source::Shadow {
+            caster,
+            reach,
+            strength,
+        } => {
+            // Un porteur bien plus grand que l'écran donne la même ombre
+            // une fois rogné à une portée des bords : les nombres restent
+            // petits, et exacts dans le nuanceur.
+            let (width, height) = carte.size();
+            let around = |side: u32| side.saturating_add(Reach::MAX.saturating_mul(2));
+            let edge = i32::try_from(Reach::MAX).map_or(0, i32::saturating_neg);
+            let porteur = caster.intersect(&Rect::new(edge, edge, around(width), around(height)));
+            let tirage = (!porteur.is_empty()).then_some(Tirage::Ombre {
+                dst,
+                porteur,
+                portee: reach,
+                force: strength,
+            });
+            (None, tirage)
+        }
         Source::Fill(color) => (
             None,
             Some(Tirage::Aplat {
@@ -709,6 +762,29 @@ impl Carte for FausseCarte {
                 let done = self.fill(origin, (dst.w, dst.h), ink, texel);
                 self.textures.insert(surface.raw(), texture);
                 done
+            }
+            Tirage::Ombre {
+                dst,
+                porteur,
+                portee,
+                force,
+            } => {
+                let origin = self.inside(&dst)?;
+                let from = |at: i32, start: i32, step: u32| {
+                    i64::from(at)
+                        .saturating_sub(i64::from(start))
+                        .saturating_add(i64::from(step))
+                };
+                self.fill(origin, (dst.w, dst.h), Ink::Blend, |col, row| {
+                    let x = degrade(from(dst.x, porteur.x, col), porteur.w, portee);
+                    let y = degrade(from(dst.y, porteur.y, row), porteur.h, portee);
+                    let alpha = u32::from(force)
+                        .saturating_mul(x)
+                        .saturating_mul(y)
+                        .saturating_add(1 << 15)
+                        >> 16;
+                    Some(alpha << 24)
+                })
             }
             Tirage::Flou { dst } => {
                 let origin = self.inside(&dst)?;

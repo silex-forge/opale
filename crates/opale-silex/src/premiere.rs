@@ -75,6 +75,7 @@ pub fn compose(carte: &mut impl Carte) -> Result<Stats, RenduError> {
             opacity: 255,
             system: true,
             material: Material::None,
+            shadow: None,
         })
         .map_err(|_| RenduError::Carte(opale_rendu::CarteError::Bounds))?;
     let stats = render(carte, &scene.frame())?;

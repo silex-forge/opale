@@ -18,6 +18,7 @@ fn layer(id: u32, system: bool) -> Layer {
         opacity: 255,
         system,
         material: Material::None,
+        shadow: None,
     }
 }
 

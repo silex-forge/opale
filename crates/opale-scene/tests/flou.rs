@@ -24,6 +24,7 @@ fn layer(id: u32, rect: Rect, material: Material) -> Layer {
         opacity: 255,
         system: false,
         material,
+        shadow: None,
     }
 }
 

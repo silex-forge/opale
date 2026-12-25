@@ -1,5 +1,22 @@
 # Journal des versions d'Opale
 
+## 0.11.0 — 2026-12-25 · « Une ombre portée »
+
+- **Ombre portée** (`Layer::shadow`, `Scene::set_shadow`, tirage `Ombre`,
+  nuanceur `fragment-ombre`) : noire, dégradé de 16, 32 ou 64 pixels, tirée
+  derrière la couche et seulement hors de son rectangle, pâlie avec elle.
+  Aucune texture, aucune passe de plus, aucune mémoire de carte.
+- **Exacte** : le nuanceur calcule les mêmes entiers que la carte
+  logicielle, tolérance 0 ; la campagne au hasard joue des ombres et la
+  composition de référence les calcule à part.
+- **Zones abîmées** : poser, déplacer, pâlir, passer devant ou retirer une
+  couche refait aussi ce que son ombre couvrait.
+- L'ombre d'une application n'assombrit jamais une couche du système ni la
+  bande de confiance.
+- `MAX_DRAWS` passe de deux à six tirages par couche.
+- Le bureau d'essai a ses ombres ; le banc de cadence déplace une fenêtre
+  sans puis avec ombre.
+
 ## 0.10.0 — 2026-12-25 · « Un bureau, enfin »
 
 - **Le bureau d'essai devient un bureau** (`opale-silex`, `bureau.rs`) : un

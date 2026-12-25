@@ -21,7 +21,7 @@ const STEPS: u32 = 60;
 #[test]
 fn the_card_matches_a_simple_composition_to_the_pixel() {
     let mut idle = 0;
-    let (mut blurs, mut blurred, mut translucent) = (0, 0, 0);
+    let (mut blurs, mut blurred, mut translucent, mut shadows) = (0, 0, 0, 0);
     for rank in 0..SCENES {
         let (bilan, carte) = opale_essai::play(
             opale_essai::seed(rank),
@@ -41,6 +41,7 @@ fn the_card_matches_a_simple_composition_to_the_pixel() {
         );
         idle += bilan.idle;
         blurs += bilan.blurs;
+        shadows += bilan.shadows;
         blurred += bilan.blurred;
         translucent += bilan.translucent;
         let _ = carte.size();
@@ -51,8 +52,8 @@ fn the_card_matches_a_simple_composition_to_the_pixel() {
     );
     // La campagne joue bien ce qu'elle prétend juger.
     assert!(
-        blurs > 2000 && blurred > 500_000 && translucent > 5000,
-        "{blurs} flous, {blurred} pixels floutés, {translucent} tirages translucides"
+        blurs > 2000 && blurred > 500_000 && translucent > 5000 && shadows > 5000,
+        "{blurs} flous, {blurred} pixels floutés, {translucent} tirages translucides, {shadows} ombres"
     );
 }
 
@@ -67,6 +68,7 @@ fn at_rest_nothing_is_rendered() {
         opacity: 200,
         system: false,
         material: Material::None,
+        shadow: None,
     };
     scene.push(layer).unwrap();
     render(&mut carte, &scene.frame()).unwrap();

@@ -27,7 +27,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use opale_nuanceur::nuanceurs::{
     FRAGMENT_APLAT_SPV, FRAGMENT_COUCHE_SPV, FRAGMENT_FLOU_COLONNES_SPV, FRAGMENT_FLOU_LIGNES_SPV,
-    PUSH_SIZE, SOMMET_QUAD_SPV,
+    FRAGMENT_OMBRE_SPV, PUSH_SIZE, SOMMET_QUAD_SPV,
 };
 use opale_rendu::{Carte, CarteError, MAX_SIDE, MAX_SURFACES, Tirage};
 use opale_scene::{Rect, SurfaceId};
@@ -357,6 +357,8 @@ enum Encre {
     FlouLignes,
     /// Seconde passe du flou : du relais vers l'écran, sans mélange.
     FlouColonnes,
+    /// `Ombre`, mélangée.
+    Ombre,
 }
 
 impl Encre {
@@ -369,6 +371,7 @@ impl Encre {
             Self::Opaque => 3,
             Self::FlouLignes => 4,
             Self::FlouColonnes => 5,
+            Self::Ombre => 6,
         }
     }
 }
@@ -414,7 +417,7 @@ pub struct CarteVulkan<T: Transport> {
     screen_set: VkDescriptorSet,
     relay_set: VkDescriptorSet,
     layout: VkPipelineLayout,
-    pipelines: [VkPipeline; 6],
+    pipelines: [VkPipeline; 7],
     texture_layout: VkDescriptorSetLayout,
     pool: VkDescriptorPool,
     sampler_set: VkDescriptorSet,
@@ -1310,7 +1313,7 @@ impl<T: Transport> CarteVulkan<T> {
         }
         let [screen_set, relay_set] = readable;
 
-        // --- Pipelines : un quadrilatère en bande, six encres.
+        // --- Pipelines : un quadrilatère en bande, sept encres.
         let layout = VkPipelineLayout(lien.transport.id());
         let stages_both = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         let ranges = [VkPushConstantRange {
@@ -1333,13 +1336,14 @@ impl<T: Transport> CarteVulkan<T> {
         )?;
         objects.push(Objet::Layout(layout));
 
-        let mut modules = [VkShaderModule(0); 5];
+        let mut modules = [VkShaderModule(0); 6];
         for (module, spv) in modules.iter_mut().zip([
             SOMMET_QUAD_SPV,
             FRAGMENT_APLAT_SPV,
             FRAGMENT_COUCHE_SPV,
             FRAGMENT_FLOU_LIGNES_SPV,
             FRAGMENT_FLOU_COLONNES_SPV,
+            FRAGMENT_OMBRE_SPV,
         ]) {
             *module = VkShaderModule(lien.transport.id());
             let code = words(spv);
@@ -1357,7 +1361,7 @@ impl<T: Transport> CarteVulkan<T> {
             )?;
             objects.push(Objet::Module(target));
         }
-        let [vertex, fill, layer, blur_rows, blur_columns] = modules;
+        let [vertex, fill, layer, blur_rows, blur_columns, shadow] = modules;
 
         let full = Rect::new(0, 0, width, height);
         // (nuanceur de fragments, mélange, masque d'écriture) de chaque
@@ -1365,7 +1369,7 @@ impl<T: Transport> CarteVulkan<T> {
         // couleurs sans mélange et laisse l'alpha de l'écran, toujours
         // opaque depuis le fond de la passe.
         // Les deux passes du flou remplacent ce qu'elles couvrent.
-        let mut pipelines = [VkPipeline(0); 6];
+        let mut pipelines = [VkPipeline(0); 7];
         for (pipeline, (fragment, blend, mask)) in pipelines.iter_mut().zip([
             (fill, 0, 0xF),
             (fill, 1, 0xF),
@@ -1373,6 +1377,7 @@ impl<T: Transport> CarteVulkan<T> {
             (layer, 0, 0x7),
             (blur_rows, 0, 0xF),
             (blur_columns, 0, 0xF),
+            (shadow, 1, 0xF),
         ]) {
             *pipeline = VkPipeline(lien.transport.id());
             let stages = [
@@ -2664,6 +2669,23 @@ impl<T: Transport> Carte for CarteVulkan<T> {
                     if opaque { Encre::Opaque } else { Encre::Couche },
                     Some(texture.set),
                     geometrie::push(geometrie::quad(dst, self.width, self.height), uv, alpha),
+                )
+            }
+            Tirage::Ombre {
+                dst,
+                porteur,
+                portee,
+                force,
+            } => {
+                self.inside(&dst)?;
+                (
+                    Encre::Ombre,
+                    None,
+                    geometrie::push(
+                        geometrie::quad(dst, self.width, self.height),
+                        geometrie::since(dst, porteur),
+                        geometrie::shadow(porteur, portee, force),
+                    ),
                 )
             }
             Tirage::Flou { dst } => {

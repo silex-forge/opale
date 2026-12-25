@@ -8,7 +8,9 @@
 
 use opale_rendu::{Carte, render};
 use opale_scene::registre::{Bornes, ClientId, Registre};
-use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, Source, SurfaceId};
+use opale_scene::{
+    Content, Layer, LayerId, Material, Reach, Rect, Scene, Shadow, Source, SurfaceId,
+};
 use std::collections::BTreeMap;
 
 /// Générateur déterministe (xorshift64*).
@@ -99,6 +101,7 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
     };
     for (rank, layer) in scene.layers().iter().enumerate() {
         let top = if layer.system { 0 } else { band };
+        shade(&mut out, (w, h), top, layer);
         if layer.material == Material::Blur && layer.opacity != 0 {
             // Ce qui se voit du verre : dans l'écran, sous la bande.
             if let Some((x0, y0, x1, y1)) = seen(layer) {
@@ -150,6 +153,58 @@ pub fn reference(scene: &Scene, surfaces: &Surfaces) -> Vec<u32> {
         }
     }
     out
+}
+
+/// L'ombre d'une couche, écrite à part, en flottants : du noir partout hors
+/// du rectangle de la couche, sous la ligne `top`.
+fn shade(out: &mut [u32], (w, h): (i64, i64), top: i64, layer: &Layer) {
+    let Some(shadow) = layer.shadow else { return };
+    if layer.rect.w == 0 || layer.rect.h == 0 {
+        return;
+    }
+    let reach = match shadow.reach {
+        Reach::Short => 16.0,
+        Reach::Medium => 32.0,
+        Reach::Long => 64.0,
+    };
+    let strength = (f64::from(shadow.strength) * f64::from(layer.opacity) / 255.0).round();
+    // Distance signée au bord le plus proche, en portées, de −1/2 à 1/2.
+    let soft = |at: i64, size: u32| {
+        let near = at.min(i64::from(size) - 1 - at) as f64;
+        let t = (near / reach + 0.5).clamp(0.0, 1.0);
+        (t * t * (3.0 - 2.0 * t) * 256.0 + 0.5).floor() / 256.0
+    };
+    for y in top..h {
+        let own_y = y - i64::from(layer.rect.y);
+        for x in 0..w {
+            let own_x = x - i64::from(layer.rect.x);
+            let inside = (0..i64::from(layer.rect.w)).contains(&own_x)
+                && (0..i64::from(layer.rect.h)).contains(&own_y);
+            if inside {
+                continue;
+            }
+            let dark =
+                soft(own_x, layer.rect.w) * soft(own_y - i64::from(shadow.drop), layer.rect.h);
+            let alpha = (strength * dark + 0.5).floor() as u32;
+            let at = (y * w + x) as usize;
+            out[at] = mix(alpha << 24, 255, out[at]);
+        }
+    }
+}
+
+/// Une ombre au hasard ; une fois sur deux, aucune.
+fn shadow(rng: &mut Rng) -> Option<Shadow> {
+    let reach = match rng.below(6) {
+        0 => Reach::Short,
+        1 => Reach::Medium,
+        2 => Reach::Long,
+        _ => return None,
+    };
+    Some(Shadow {
+        strength: rng.below(256) as u8,
+        reach,
+        drop: rng.below(20) as u8,
+    })
 }
 
 /// Le verre dépoli, écrit à part : ce que l'image porte dans la partie
@@ -328,6 +383,7 @@ impl Campagne {
                 // Une fois sur six, s'il y a un verre : la couche neuve est
                 // un aplat opaque posé exactement sur lui. Le verre caché
                 // sort du compte des flous, un autre peut prendre sa part.
+                let shadow = shadow(&mut self.rng);
                 let glasses: Vec<Rect> = self
                     .scene
                     .layers()
@@ -348,6 +404,7 @@ impl Campagne {
                         opacity: 255,
                         system,
                         material: Material::None,
+                        shadow,
                     },
                     None => Layer {
                         id,
@@ -356,6 +413,7 @@ impl Campagne {
                         opacity,
                         system,
                         material,
+                        shadow,
                     },
                 };
                 // Une fois sur huit, d'abord la même couche avec la marque
@@ -463,6 +521,10 @@ impl Campagne {
                 }
                 Ok(())
             }
+            8 if self.rng.below(3) == 0 => {
+                let (id, shadow) = (pick(&mut self.rng), shadow(&mut self.rng));
+                self.scene.set_shadow(id, shadow).map_err(scene_error)
+            }
             8 => {
                 // Le matériau change ; refusé pour une couche du système.
                 let id = pick(&mut self.rng);
@@ -508,6 +570,8 @@ pub struct Bilan {
     pub blurs: u64,
     /// Pixels floutés.
     pub blurred: u64,
+    /// Tirages d'ombre joués.
+    pub shadows: u64,
     /// Tirages translucides joués (opacité entre 1 et 254, ou aplat
     /// translucide).
     pub translucent: u64,
@@ -548,6 +612,7 @@ pub fn play<C: Carte>(
                     bilan.blurs += 1;
                     bilan.blurred += u64::from(draw.dst.w) * u64::from(draw.dst.h);
                 }
+                Source::Shadow { .. } => bilan.shadows += 1,
                 Source::Surface { opacity, .. } if (1..255).contains(&opacity) => {
                     bilan.translucent += 1;
                 }

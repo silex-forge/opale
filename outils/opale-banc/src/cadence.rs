@@ -1,7 +1,8 @@
 //! Le temps d'une image sur la carte de la machine : un bureau de
 //! 1280 × 800 (fond, deux fenêtres, une barre en verre dépoli, un pointeur),
-//! joué image par image dans trois régimes — le pointeur bouge, une fenêtre
-//! redessine un carré, tout l'écran est abîmé. Chaque image est chronométrée
+//! joué image par image dans cinq régimes — le pointeur bouge, une fenêtre
+//! redessine un carré, tout l'écran est abîmé, une fenêtre se déplace sans
+//! ombre puis avec la sienne. Chaque image est chronométrée
 //! de la modification de la scène jusqu'à ce que la carte ait fini (barrière
 //! levée). La même suite est jouée sur la carte logicielle : l'écran final
 //! de chaque régime doit être le sien, au pixel.
@@ -10,7 +11,7 @@ use crate::venus::Session;
 use crate::vtest::Result;
 use opale_rendu::{Carte, FausseCarte, render};
 use opale_scene::registre::{Bornes, ClientId, Registre};
-use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Reach, Rect, Scene, Shadow, SurfaceId};
 use opale_vulkan::CarteVulkan;
 use std::time::Instant;
 
@@ -28,6 +29,7 @@ const BUDGET: u64 = 64 << 20;
 /// Numéros, chez le client du banc, des couches que les régimes changent.
 const DESK: u32 = 1;
 const WINDOW: u32 = 2;
+const MOVING: u32 = 3;
 const POINTER: u32 = 5;
 
 /// Le registre du banc, rejoué à l'identique : les identifiants
@@ -74,10 +76,21 @@ pub enum Regime {
     Fenetre,
     /// Tout l'écran est abîmé : rendu complet, flou de la barre compris.
     Tout,
+    /// La fenêtre translucide (480 × 360) se déplace, sans ombre.
+    Deplacement,
+    /// La même, au même endroit, avec une ombre de la plus grande portée :
+    /// l'écart au régime précédent est le coût de l'ombre.
+    Ombre,
 }
 
 /// Les régimes, dans l'ordre joué.
-pub const REGIMES: [Regime; 3] = [Regime::Pointeur, Regime::Fenetre, Regime::Tout];
+pub const REGIMES: [Regime; 5] = [
+    Regime::Pointeur,
+    Regime::Fenetre,
+    Regime::Tout,
+    Regime::Deplacement,
+    Regime::Ombre,
+];
 
 /// Le quantile `per_mille` (500 : la médiane) d'une suite triée, par rang
 /// le plus proche ; 0 pour une suite vide.
@@ -133,6 +146,7 @@ fn desk(carte: &mut impl Carte) -> Result<Scene> {
         opacity,
         system: false,
         material,
+        shadow: None,
     };
     let none = Material::None;
     let layers = [
@@ -208,10 +222,24 @@ fn step(scene: &mut Scene, carte: &mut impl Carte, regime: Regime, rank: u32) ->
         Regime::Tout => scene
             .damage(lid(DESK), Rect::new(0, 0, WIDTH, HEIGHT))
             .map_err(refused),
+        Regime::Deplacement | Regime::Ombre => {
+            // Dans la moitié haute : la barre n'est jamais touchée.
+            let (x, y) = (300 + (rank * 7) % 400, 60 + (rank * 3) % 200);
+            let shadow = (regime == Regime::Ombre).then_some(Shadow {
+                strength: 120,
+                reach: Reach::Long,
+                drop: 10,
+            });
+            let rect = Rect::new(x.cast_signed(), y.cast_signed(), 480, 360);
+            scene
+                .set_shadow(lid(MOVING), shadow)
+                .and_then(|()| scene.set_rect(lid(MOVING), rect))
+                .map_err(refused)
+        }
     }
 }
 
-/// Joue les trois régimes sur la carte de la machine et les mesure ; rend
+/// Joue les régimes sur la carte de la machine et les mesure ; rend
 /// aussi le nom de la carte et si elle est matérielle.
 pub fn run(session: &mut Session) -> Result<(Vec<Mesure>, String, bool)> {
     let mut carte = CarteVulkan::new(&mut *session, WIDTH, HEIGHT, STAGING, BUDGET)
@@ -314,5 +342,11 @@ mod tests {
         assert_eq!(cost(Regime::Pointeur, 8), 21 * 19);
         assert_eq!(cost(Regime::Fenetre, 3), u64::from(PATCH * PATCH));
         assert_eq!(cost(Regime::Tout, 0), u64::from(WIDTH) * u64::from(HEIGHT));
+        // D'une place à la suivante, à (7, 3) : le rectangle des deux.
+        cost(Regime::Deplacement, 0);
+        assert_eq!(cost(Regime::Deplacement, 1), 487 * 363);
+        // L'ombre déborde de 32 pixels de chaque côté.
+        cost(Regime::Ombre, 0);
+        assert_eq!(cost(Regime::Ombre, 1), 551 * 427);
     }
 }

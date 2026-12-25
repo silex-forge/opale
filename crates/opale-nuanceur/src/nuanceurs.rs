@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | 0 | `Vec4` | rectangle du quadrilatère : `x, y, largeur, hauteur`, en coordonnées normalisées |
 //! | 16 | `Vec4` | rectangle de texture : `u, v, largeur, hauteur` |
-//! | 32 | `Vec4` | couleur prémultipliée (`Aplat`), opacité dans la première composante (`Couche`), ou pas et bornes du flou : `pas, bas, haut` (`FlouLignes`, `FlouColonnes`) |
+//! | 32 | `Vec4` | couleur prémultipliée (`Aplat`), opacité dans la première composante (`Couche`), ou pas et bornes du flou : `pas, bas, haut` (`FlouLignes`, `FlouColonnes`), ou porteur de l'ombre : `largeur, hauteur, 1 / portée, force` (`Ombre`) |
 //!
 //! Chaque module commité (`spv/*.spv`) est exactement ce que
 //! [`crate::spirv::emit`] écrit de la description : un essai le vérifie.
@@ -122,6 +122,70 @@ pub const FRAGMENT_COUCHE: Shader<'static> = Shader {
     outs: &[Out::Color(Id(12))],
 };
 
+/// `Ombre` : du noir dont l'alpha est `force × x × y`. La coordonnée
+/// interpolée est ici **en pixels depuis le coin du porteur** : sa partie
+/// entière est le rang du pixel. Tout se calcule sur des fractions de
+/// puissances de deux qui tiennent dans un flottant, sans arrondi avant les
+/// deux `Floor` : l'image est celle des entiers (`opale_rendu::degrade`),
+/// sur toute carte.
+pub const FRAGMENT_OMBRE: Shader<'static> = Shader {
+    stage: Stage::Fragment,
+    nodes: &[
+        Node::Input(0, Ty::Vec2),                   // 0
+        Node::Extract(Id(0), 0),                    // 1
+        Node::Extract(Id(0), 1),                    // 2
+        Node::Floor(Id(1)),                         // 3 : colonne depuis la gauche
+        Node::Floor(Id(2)),                         // 4 : ligne depuis le haut
+        Node::Push(PUSH_COLOR, Ty::Vec4),           // 5
+        Node::Extract(Id(5), 0),                    // 6 : largeur
+        Node::Extract(Id(5), 1),                    // 7 : hauteur
+        Node::Extract(Id(5), 2),                    // 8 : 1 / portée
+        Node::Extract(Id(5), 3),                    // 9 : force, de 0 à 255
+        Node::F(1.0),                               // 10
+        Node::Sub(Id(6), Id(3)),                    // 11
+        Node::Sub(Id(11), Id(10)),                  // 12 : colonne depuis la droite
+        Node::Sub(Id(7), Id(4)),                    // 13
+        Node::Sub(Id(13), Id(10)),                  // 14 : ligne depuis le bas
+        Node::Min(Id(3), Id(12)),                   // 15
+        Node::Min(Id(4), Id(14)),                   // 16
+        Node::F(0.5),                               // 17
+        Node::F(0.0),                               // 18
+        Node::Mul(Id(15), Id(8)),                   // 19
+        Node::Add(Id(19), Id(17)),                  // 20
+        Node::Clamp(Id(20), Id(18), Id(10)),        // 21 : t en largeur
+        Node::Mul(Id(16), Id(8)),                   // 22
+        Node::Add(Id(22), Id(17)),                  // 23
+        Node::Clamp(Id(23), Id(18), Id(10)),        // 24 : t en hauteur
+        Node::F(3.0),                               // 25
+        Node::F(2.0),                               // 26
+        Node::F(256.0),                             // 27
+        Node::Mul(Id(21), Id(21)),                  // 28
+        Node::Mul(Id(26), Id(21)),                  // 29
+        Node::Sub(Id(25), Id(29)),                  // 30
+        Node::Mul(Id(28), Id(30)),                  // 31
+        Node::Mul(Id(31), Id(27)),                  // 32
+        Node::Add(Id(32), Id(17)),                  // 33
+        Node::Floor(Id(33)),                        // 34 : x, sur 256
+        Node::Mul(Id(24), Id(24)),                  // 35
+        Node::Mul(Id(26), Id(24)),                  // 36
+        Node::Sub(Id(25), Id(36)),                  // 37
+        Node::Mul(Id(35), Id(37)),                  // 38
+        Node::Mul(Id(38), Id(27)),                  // 39
+        Node::Add(Id(39), Id(17)),                  // 40
+        Node::Floor(Id(40)),                        // 41 : y, sur 256
+        Node::Mul(Id(34), Id(41)),                  // 42
+        Node::Mul(Id(42), Id(9)),                   // 43
+        Node::F(1.0 / 65536.0),                     // 44
+        Node::Mul(Id(43), Id(44)),                  // 45
+        Node::Add(Id(45), Id(17)),                  // 46
+        Node::Floor(Id(46)),                        // 47 : alpha, en octets
+        Node::F(1.0 / 255.0),                       // 48
+        Node::Mul(Id(47), Id(48)),                  // 49
+        Node::Vec4(Id(18), Id(18), Id(18), Id(49)), // 50
+    ],
+    outs: &[Out::Color(Id(50))],
+};
+
 /// Les poids du flou, en 255e : une gaussienne de neuf points de somme 255
 /// (ceux d'`opale_rendu::FLOU` ; un essai d'`opale-vulkan` les compare).
 pub const FLOU: [u8; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
@@ -218,7 +282,8 @@ pub const FRAGMENT_FLOU_COLONNES: Shader<'static> = Shader {
 };
 
 /// Tous les nuanceurs du produit, avec le nom de leur module.
-pub const TOUS: [(&str, Shader<'static>); 6] = [
+pub const TOUS: [(&str, Shader<'static>); 7] = [
+    ("fragment-ombre", FRAGMENT_OMBRE),
     ("fragment-flou-lignes", FRAGMENT_FLOU_LIGNES),
     ("fragment-flou-colonnes", FRAGMENT_FLOU_COLONNES),
     ("sommet-triangle", SOMMET_TRIANGLE),
@@ -229,7 +294,8 @@ pub const TOUS: [(&str, Shader<'static>); 6] = [
 
 /// Les pipelines du produit : nom, étage des sommets, étage des fragments.
 /// Chacun est jugé par [`crate::link`].
-pub const PIPELINES: [(&str, Shader<'static>, Shader<'static>); 5] = [
+pub const PIPELINES: [(&str, Shader<'static>, Shader<'static>); 6] = [
+    ("ombre", SOMMET_QUAD, FRAGMENT_OMBRE),
     ("flou-lignes", SOMMET_QUAD, FRAGMENT_FLOU_LIGNES),
     ("flou-colonnes", SOMMET_QUAD, FRAGMENT_FLOU_COLONNES),
     ("triangle", SOMMET_TRIANGLE, FRAGMENT_APLAT),
@@ -247,6 +313,8 @@ pub const SOMMET_QUAD_SPV: &[u8] = include_bytes!("../spv/sommet-quad.spv");
 pub const FRAGMENT_FLOU_LIGNES_SPV: &[u8] = include_bytes!("../spv/fragment-flou-lignes.spv");
 /// Module SPIR-V commité de [`FRAGMENT_FLOU_COLONNES`].
 pub const FRAGMENT_FLOU_COLONNES_SPV: &[u8] = include_bytes!("../spv/fragment-flou-colonnes.spv");
+/// Module SPIR-V commité de [`FRAGMENT_OMBRE`].
+pub const FRAGMENT_OMBRE_SPV: &[u8] = include_bytes!("../spv/fragment-ombre.spv");
 /// Module SPIR-V commité de [`FRAGMENT_COUCHE`].
 pub const FRAGMENT_COUCHE_SPV: &[u8] = include_bytes!("../spv/fragment-couche.spv");
 
@@ -321,6 +389,7 @@ mod tests {
                     Some(texture) => texture(v[uv.0 as usize][0], v[uv.0 as usize][1]),
                     None => world.texel,
                 },
+                Node::Min(a, b) => map2(a, b, f32::min),
                 Node::Clamp(a, lo, hi) => [x(a).max(x(lo)).min(x(hi)), 0.0, 0.0, 0.0],
                 Node::Floor(a) => v[a.0 as usize].map(f32::floor),
                 ref other => panic!("nœud non interprété : {other:?}"),
@@ -405,6 +474,47 @@ mod tests {
         let out = out(&FRAGMENT_COUCHE, &w, 0).map(|c| c * 255.0);
         for (got, wanted) in out.iter().zip([2.0, 128.0, 50.0, 128.0]) {
             assert!((got - wanted).abs() < 1e-3, "{out:?}");
+        }
+    }
+
+    /// L'alpha de l'ombre, en entiers, écrit d'après la seule définition.
+    fn shaded(at: [i32; 2], size: [i32; 2], reach: i32, strength: i32) -> i32 {
+        let axis = |at: i32, size: i32| {
+            let t = i64::from((at.min(size - 1 - at) + reach / 2).clamp(0, reach));
+            let reach = i64::from(reach);
+            let cube = reach * reach * reach;
+            (t * t * (3 * reach - 2 * t) * 256 + cube / 2) / cube
+        };
+        let product = i64::from(strength) * axis(at[0], size[0]) * axis(at[1], size[1]);
+        i32::try_from((product + 32768) >> 16).unwrap()
+    }
+
+    #[test]
+    fn the_shadow_is_the_exact_integer_one_at_every_pixel() {
+        for reach in [16, 32, 64] {
+            for size in [[200, 90], [7, 40], [1, 1]] {
+                for strength in [1, 77, 128, 255] {
+                    for y in (-40..size[1] + 40).step_by(3) {
+                        for x in -40..size[0] + 40 {
+                            let mut w = world(0);
+                            w.input = [x as f32 + 0.5, y as f32 + 0.5, 0.0, 0.0];
+                            w.push[8..12].copy_from_slice(&[
+                                size[0] as f32,
+                                size[1] as f32,
+                                1.0 / reach as f32,
+                                strength as f32,
+                            ]);
+                            // Le nœud 47 : l'alpha en octets, exact.
+                            let got = run(&FRAGMENT_OMBRE, &w);
+                            let wanted = shaded([x, y], size, reach, strength);
+                            assert_eq!(got[47][0], wanted as f32, "({x}, {y}) {size:?}");
+                            let [r, g, b, a] = out(&FRAGMENT_OMBRE, &w, 0);
+                            assert_eq!([r, g, b], [0.0; 3]);
+                            assert!((a * 255.0 - wanted as f32).abs() < 1e-3);
+                        }
+                    }
+                }
+            }
         }
     }
 

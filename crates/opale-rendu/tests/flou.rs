@@ -236,6 +236,7 @@ fn the_planner_plays_the_blur_of_a_glass_layer() {
                 opacity: 255,
                 system: false,
                 material,
+                shadow: None,
             })
             .unwrap();
     }

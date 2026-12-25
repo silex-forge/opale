@@ -27,6 +27,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
         opacity: 255,
         system: false,
         material: Material::None,
+        shadow: None,
     };
     let system = Layer {
         id: LayerId::system(2),
@@ -35,6 +36,7 @@ fn scene_with_a_system_layer(rect: Rect) -> Scene {
         opacity: 255,
         system: true,
         material: Material::None,
+        shadow: None,
     };
     scene.push(app).unwrap();
     scene.push(system).unwrap();
@@ -181,6 +183,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             opacity: 200,
             system: false,
             material: Material::None,
+            shadow: None,
         },
         Layer {
             id: lid(2),
@@ -189,6 +192,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             opacity: 255,
             system: false,
             material: Material::None,
+            shadow: None,
         },
         Layer {
             id: lid(3),
@@ -197,6 +201,7 @@ fn busy_scene(carte: &mut impl Carte) -> Scene {
             opacity: 90,
             system: false,
             material: Material::None,
+            shadow: None,
         },
     ];
     for layer in layers {

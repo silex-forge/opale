@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.10.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+**État : 0.11.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
 la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
@@ -25,13 +25,13 @@ porte sur la cadence : le
 planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
 rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
 image sur la carte (section « Cadence »). Le précédent a apporté le premier
-effet : le **verre dépoli**, un flou gaussien séparable en deux passes de ce qu'une
+effet : le **verre dépoli** (l'**ombre portée** l'a rejoint à la 0.11.0), un flou gaussien séparable en deux passes de ce qu'une
 couche a derrière elle, avec sa référence logicielle en entiers ; sur la
 carte de la machine, transparences et flous compris, l'écran relu reste
 **identique au pixel** à la référence (tolérance 0, voir « Le banc »).
 Avant lui : la scène et le planificateur composant sur la carte à travers
 Venus (`opale-vulkan`) ; l'encodage Venus engendré
-depuis les registres XML ; l'assembleur SPIR-V maison et six nuanceurs ;
+depuis les registres XML ; l'assembleur SPIR-V maison et ses nuanceurs ;
 la scène, le planificateur derrière le trait `Carte` et la carte logicielle
 de référence ; le premier triangle ; les suites d'une relecture indépendante
 (section « Relecture de la 0.4.0 »). Ce dépôt n'est pas publié.
@@ -74,7 +74,7 @@ pas encore confirmées par l'utilisateur ; chacune est réversible.
 | `crates/opale-nuanceur` | nuanceurs : représentation typée et bornée (`Shader`, `Node`), son jugement (`check`), l'émetteur SPIR-V (`spirv::emit`), les nuanceurs du produit et leurs modules commités (`spv/`). Aucune allocation | oui |
 | `crates/opale-scene` | la scène retenue : couches, opacité, zones abîmées ; rend par image une liste de passes et de tirages qui ne sait rien de la carte. `alloc` | oui |
 | `crates/opale-rendu` | le planificateur (`render`) derrière le trait `Carte`, la liste fermée des tirages (`Aplat`, `Couche`), et `FausseCarte`, la carte logicielle de référence. `alloc` | oui |
-| `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, six pipelines, budget de mémoire, remise en ordre après un refus de l'hôte, carte perdue après une commande sans réponse | oui (`alloc`) |
+| `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, sept pipelines, budget de mémoire, remise en ordre après un refus de l'hôte, carte perdue après une commande sans réponse | oui (`alloc`) |
 | `crates/opale-venus` | transport de Venus : jeu de capacités jugé (`capset`), anneau de commandes en mémoire partagée face à un hôte hostile (`ring`), derrière le trait `Shared`. Aucune allocation, aucun `unsafe` | oui |
 | `crates/opale-silex` | ce qu'Opale fait sur Silex, hors de ce qui touche le noyau : le porteur des commandes Venus au-dessus du pilote graphique (`porteur`), la première image (`premiere`), et le protocole provisoire qui la demande (`image`). `alloc` | oui |
 | `silex/` | ce qui tourne sur Silex, dans un espace de travail à part (il dépend de Quartz et de Basalte) : `opaled`, le service de rendu, et `opale-presente`, le détenteur de l'écran du banc. `unsafe` seulement dans `opaled/src/partage.rs` (mémoire partagée) et aux points d'entrée | cible nue |
@@ -181,6 +181,7 @@ Vulkan, pas le SPIR-V.
 | `fragment-couche` | fragments | `Couche` : la texture (prémultipliée) fois l'opacité |
 | `fragment-flou-lignes` | fragments | première passe du flou : neuf échantillons le long de la ligne, bornés au rectangle, somme pondérée arrondie sur 8 bits |
 | `fragment-flou-colonnes` | fragments | seconde passe du flou : la même chose le long de la colonne |
+| `fragment-ombre` | fragments | `Ombre` : du noir dont l'alpha vient de la distance aux bords du rectangle porteur, sans texture |
 
 Les modules commités (`crates/opale-nuanceur/spv/*.spv`) sont exactement ce
 que l'émetteur écrit : un essai le vérifie, et
@@ -422,6 +423,31 @@ conversion en 8 bits. Les deux passes du flou écrivent sans mélange, et
 l'image intermédiaire est en 8 bits comme l'écran : la seconde passe lit
 exactement ce que la référence lit.
 
+**Ombre portée** (`Layer::shadow`, 0.11.0). Une couche peut porter une
+ombre : noire, de la forme de son rectangle, descendue de `drop` pixels,
+tirée juste derrière elle et **seulement hors de son rectangle** (quatre
+morceaux au plus) — une fenêtre translucide ne s'assombrit donc pas de sa
+propre ombre. C'est le tirage `Ombre`, défini au pixel
+(`opale_rendu::degrade`) :
+
+- le dégradé est large de 16, 32 ou 64 pixels (`Reach`), à cheval sur le
+  bord : `t` va de 0, une demi-portée dehors, à 1, une demi-portée dedans ;
+- le long de chaque axe, `f = t² (3 − 2t)`, sur 256, arrondi au plus proche ;
+- l'alpha est `force × f(x) × f(y)`, arrondi au plus proche ; la force est
+  multipliée par l'opacité de la couche.
+
+La portée est une puissance de deux et la distance un nombre entier de
+pixels : chaque valeur avant un arrondi est une fraction qui tient dans un
+flottant de 32 bits. Le nuanceur calcule donc **exactement** les entiers de
+la référence, sans texture ni passe de plus. Tout déplacement, changement
+d'ordre ou d'opacité abîme la couche **et** son ombre.
+
+Ce qu'une ombre ne fait jamais : assombrir une couche du système (elles
+sont tirées après toutes les applications) ni la bande de confiance. Elle
+assombrit en revanche les autres applications derrière elle. Limites : coins
+carrés (la forme d'une fenêtre aux coins coupés n'est pas connue de la
+scène), noir seulement.
+
 ### Cadence : ne recomposer que ce qui est abîmé
 
 - Au repos, l'image est vide et la carte n'est pas appelée.
@@ -587,7 +613,7 @@ mémoire de la carte, identifiants). `no_std` avec `alloc`, sans `unsafe`.
   jour, un oubli, une relecture, une remise en ordre (`abandon`, qui a la
   sienne), la fermeture (la sienne aussi, même avec une image ouverte) :
   chacun a `OPERATION_DEADLINE_MICROS` (2 s) ; l'ouverture a
-  `OPEN_DEADLINE_MICROS` (10 s : elle compile six pipelines). Ce qui est
+  `OPEN_DEADLINE_MICROS` (10 s : elle compile sept pipelines). Ce qui est
   compté est **le temps passé à attendre l'hôte** : la durée de chaque
   échange, lue à l'horloge du transport (`Transport::now`) avant et après,
   plus les pauses de l'attente de la barrière (comptées même si l'horloge
@@ -686,6 +712,9 @@ commande hors de l'anneau. Trois essais :
 26.3.2, carte Intel intégrée « Intel(R) Graphics (ARL) », pilote `i915`,
 virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
 
+- **à la 0.11.0 (2026-12-25), la campagne joue aussi des ombres** : 300
+  scènes, 7 234 pas sans rien à rendre, 11 454 tirages translucides, 30 561
+  tirages d'ombre et 4 238 flous, écart 0 ;
 - **composition identique au pixel, tolérance 0, transparences et flous
   compris** (0.6.0) : 300 scènes de 60 pas (dont 9 419 pas sans rien à
   rendre, qui ne coûtent aucune commande), 41 747 700 pixels relus, plus
@@ -721,7 +750,7 @@ virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
   n'est nécessaire sur cette carte ;
 - `sommet-quad` et `fragment-couche`, textures, échantillonneur au plus
   proche, jeux de descripteurs, téléversements entiers et par zone, les
-  six pipelines : joués sur une vraie carte, et justes au pixel ;
+  sept pipelines : joués sur une vraie carte, et justes au pixel ;
 - le triangle : 65 536 pixels identiques à la référence (fond `ff336699`,
   8 192 pixels `ffff8000`) ; aucun centre de pixel n'est sur une arête et
   les couleurs sont exactes sur 8 bits (deux essais le vérifient) ;
@@ -835,7 +864,7 @@ relecture.
 - la présentation (balayage) et une cadence tenue dans le temps : le banc
   mesure la durée d'une image, il n'y a ni échange à la trame ni horloge
   d'affichage (c'est l'affaire de Quartz, voir les demandes) ;
-- un seul effet, le verre dépoli à rayon fixe : ni transition, ni flou
+- deux effets, le verre dépoli à rayon fixe et l'ombre à coins carrés : ni transition, ni flou
   réglable, ni mise à l'échelle (donc pas d'échantillonneur bilinéaire) ;
 - les couches de validation de Vulkan ne sont pas dans la porte : elles ne
   sont pas installées sur la machine de travail, et le banc de la 0.7.2 a

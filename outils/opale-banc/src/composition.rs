@@ -28,6 +28,8 @@ pub struct Total {
     pub worst: u32,
     /// Flous joués par la carte, et pixels floutés.
     pub blurs: u64,
+    /// Tirages d'ombre joués.
+    pub shadows: u64,
     /// Pixels floutés.
     pub blurred: u64,
     /// Tirages translucides joués.
@@ -59,6 +61,7 @@ pub fn run(session: &mut Session, scenes: u64, tolerance: u32) -> Result<Total> 
         total.compared += bilan.full;
         total.worst = total.worst.max(bilan.worst);
         total.blurs += bilan.blurs;
+        total.shadows += bilan.shadows;
         total.blurred += bilan.blurred;
         total.translucent += bilan.translucent;
         total.carte = carte.name().to_owned();

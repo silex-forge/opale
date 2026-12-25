@@ -4,7 +4,7 @@
 //! La scène a ce qu'a un bureau, dans l'ordre de Jaspe : un fond, trois
 //! fenêtres de trois applications (deux opaques, une translucide, une qui
 //! sort de l'écran), puis le système devant tout : le panneau, et par
-//! moments une invite. D'une image à l'autre : une fenêtre se déplace, une
+//! moments une invite. Les fenêtres et l'invite portent une ombre. D'une image à l'autre : une fenêtre se déplace, une
 //! autre passe devant, une ligne change dans la troisième, l'invite
 //! paraît, une fenêtre pâlit et passe devant les autres, **sous**
 //! l'invite.
@@ -16,7 +16,7 @@
 use alloc::vec::Vec;
 use opale_rendu::{Carte, CarteError, RenduError, Stats, render};
 use opale_scene::registre::{Bornes, ClientId, Registre};
-use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
+use opale_scene::{Content, Layer, LayerId, Material, Reach, Rect, Scene, Shadow, SurfaceId};
 
 /// Images de la suite.
 pub const IMAGES: u32 = 6;
@@ -55,6 +55,21 @@ pub struct Bureau {
     /// La ligne du terminal est allumée dans sa surface.
     lit: bool,
     next: u32,
+}
+
+/// L'ombre de cette couche : les fenêtres et l'invite en portent une, le
+/// fond et le panneau non.
+const fn shadow(look: Look) -> Option<Shadow> {
+    let (strength, drop) = match look {
+        Look::Wallpaper | Look::Panel => return None,
+        Look::Files | Look::Notes | Look::Terminal => (120, 10),
+        Look::Prompt => (170, 14),
+    };
+    Some(Shadow {
+        strength,
+        reach: Reach::Long,
+        drop,
+    })
 }
 
 /// Une couche refusée par la scène : le bureau est mal fait.
@@ -233,16 +248,16 @@ impl Bureau {
             next: 0,
         };
         bureau.upload(carte)?;
-        let screen = bureau.scene.screen();
         for (look, (id, surface)) in APPS.into_iter().zip(apps) {
-            bureau.push(id, surface, place(look, screen, 0))?;
+            bureau.push(id, surface, look)?;
         }
         bureau.push_system(PANEL, Look::Panel)?;
         Ok(bureau)
     }
 
     /// Pose une couche opaque, sa surface dedans.
-    fn push(&mut self, id: LayerId, surface: SurfaceId, rect: Rect) -> Result<(), RenduError> {
+    fn push(&mut self, id: LayerId, surface: SurfaceId, look: Look) -> Result<(), RenduError> {
+        let rect = place(look, self.scene.screen(), 0);
         self.scene
             .push(Layer {
                 id,
@@ -251,13 +266,13 @@ impl Bureau {
                 opacity: 255,
                 system: id.is_system(),
                 material: Material::None,
+                shadow: shadow(look),
             })
             .map_err(scene_error)
     }
 
     fn push_system(&mut self, rank: u32, look: Look) -> Result<(), RenduError> {
-        let rect = place(look, self.scene.screen(), 0);
-        self.push(LayerId::system(rank), SurfaceId::system(rank), rect)
+        self.push(LayerId::system(rank), SurfaceId::system(rank), look)
     }
 
     /// Donne les surfaces à la carte.
