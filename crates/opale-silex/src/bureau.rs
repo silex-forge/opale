@@ -378,12 +378,15 @@ impl Bureau {
             let [.., (layer, surface)] = self.apps;
             let line = line(screen);
             self.lit = rank >= 3;
-            let sent = carte.update(surface, line, &self.terminal(line));
-            if let Err(refused) = sent {
-                self.lit = !self.lit;
-                return Err(refused.into());
+            // Sur un écran très bas, elle ne tient pas dans la fenêtre.
+            if !line.is_empty() {
+                let sent = carte.update(surface, line, &self.terminal(line));
+                if let Err(refused) = sent {
+                    self.lit = !self.lit;
+                    return Err(refused.into());
+                }
+                self.scene.damage(layer, line).map_err(scene_error)?;
             }
-            self.scene.damage(layer, line).map_err(scene_error)?;
         }
         let prompt = LayerId::system(PROMPT);
         let shown = self.scene.layers().iter().any(|l| l.id == prompt);

@@ -268,7 +268,11 @@ pub struct Stats {
 /// Joue une image sur une carte. Une image vide ne touche pas à la carte.
 ///
 /// Tout est jugé **avant** le premier appel à la carte : une image refusée
-/// ne laisse pas l'écran à moitié rendu.
+/// ne laisse pas l'écran à moitié rendu. Une image faite à la main, sans la
+/// scène, garde aussi son quota de verres floutés, le tirage le plus cher :
+/// [`opale_scene::MAX_BLURS`] en tout (la scène met chaque verre dans une
+/// seule passe). Le quota par client reste à la scène : une image ne dit pas
+/// à qui sont ses verres.
 pub fn render(carte: &mut impl Carte, frame: &Frame) -> Result<Stats, RenduError> {
     if frame.passes.is_empty() {
         return Ok(Stats::default());
@@ -278,8 +282,14 @@ pub fn render(carte: &mut impl Carte, frame: &Frame) -> Result<Stats, RenduError
     if frame.passes.len() > MAX_PASSES {
         return Err(RenduError::TooLarge);
     }
+    let mut blurs = 0_usize;
     for pass in &frame.passes {
         if pass.draws.len() > MAX_DRAWS {
+            return Err(RenduError::TooLarge);
+        }
+        let own = pass.draws.iter().filter(|d| d.source == Source::Blur);
+        blurs = blurs.saturating_add(own.count());
+        if blurs > opale_scene::MAX_BLURS {
             return Err(RenduError::TooLarge);
         }
         if pass.clip.is_empty() || !screen.contains(&pass.clip) {

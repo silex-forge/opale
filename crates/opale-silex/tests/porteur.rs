@@ -78,6 +78,8 @@ struct Banc {
     /// Ce que l'hôte écrit en réponse.
     answer: Vec<u8>,
     clock: u64,
+    /// Mémoires offertes à l'écran, sans projection : identifiant, octets.
+    exported: Vec<(u64, u64)>,
     /// Création refusée à partir de ce rang.
     refuse_from: Option<usize>,
     /// Octets qui manquent à chaque mémoire rendue.
@@ -157,6 +159,14 @@ impl Pilote for Banc {
             memory: memory.clone(),
         });
         Some((resource, memory))
+    }
+
+    fn export(&mut self, bytes: u64, blob: u64) -> Option<u32> {
+        self.exported.push((blob, bytes));
+        match &self.resources {
+            Some(list) => list.get(self.blobs.len()).copied(),
+            None => Some(0x900),
+        }
     }
 
     fn submit(&mut self, command: &[u8]) -> Option<()> {
@@ -334,12 +344,17 @@ fn a_vulkan_memory_is_mapped_as_a_blob_of_its_identifier_in_whole_pages() {
 #[test]
 fn an_exported_memory_is_the_blob_the_driver_numbered() {
     let mut porteur = open();
-    let resource = porteur.export(0x1234, 5000).unwrap();
-    let blob = porteur.pilote().blobs.last().unwrap();
-    assert_eq!(
-        (resource, blob.blob, blob.bytes),
-        (blob.resource, 0x1234, 8192)
-    );
+    let projected = porteur.pilote().blobs.len();
+    assert_eq!(porteur.export(0x1234, 5000), Ok(0x900));
+    let banc = porteur.pilote();
+    assert_eq!(banc.exported, [(0x1234, 8192)]);
+    assert_eq!(banc.blobs.len(), projected, "rien n'est projeté");
+    // Refusée par le pilote, ou rendue sans numéro.
+    banc.resources = Some(vec![]);
+    assert!(porteur.export(0x1234, 5000).is_err());
+    porteur.pilote().resources = Some(vec![0; 3]);
+    assert!(porteur.export(0x1234, 5000).is_err());
+    porteur.pilote().resources = None;
     assert!(porteur.export(0, 5000).is_err());
     assert!(porteur.export(0x1235, 0).is_err());
 }

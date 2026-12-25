@@ -39,6 +39,10 @@ pub trait Pilote {
     /// ressource de l'hôte et la projection, ou rien si le pilote refuse
     /// ou ne répond pas dans son délai.
     fn create(&mut self, bytes: u64, blob: u64) -> Option<(u32, Self::Memory)>;
+    /// Crée chez l'hôte un blob de la mémoire Vulkan `blob`, à offrir à
+    /// l'écran, **sans le projeter** : personne n'écrit ses pixels d'ici.
+    /// Rend sa ressource.
+    fn export(&mut self, bytes: u64, blob: u64) -> Option<u32>;
     /// Relaie une commande au contexte de rendu, hors de l'anneau :
     /// [`SUBMIT_MAX`] octets au plus, par mots entiers. Le pilote ne dit
     /// l'issue qu'une fois la commande **exécutée** par l'hôte, et ferme la
@@ -57,6 +61,9 @@ impl<P: Pilote> Pilote for &mut P {
     type Memory = P::Memory;
     fn create(&mut self, bytes: u64, blob: u64) -> Option<(u32, Self::Memory)> {
         (**self).create(bytes, blob)
+    }
+    fn export(&mut self, bytes: u64, blob: u64) -> Option<u32> {
+        (**self).export(bytes, blob)
     }
     fn submit(&mut self, command: &[u8]) -> Option<()> {
         (**self).submit(command)
@@ -268,9 +275,12 @@ impl<P: Pilote> Transport for Porteur<P> {
     }
 
     fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
-        // Le pilote projette tout blob qu'il crée ; nous n'en gardons que
-        // le numéro. Le blob vit jusqu'à la fin de la session.
-        self.blob(memory, size).map(|(resource, _)| resource)
+        // Le blob vit jusqu'à la fin de la session.
+        let bytes = whole(memory, size)?;
+        let resource = self.port.pilote.export(bytes, memory);
+        resource
+            .filter(|resource| *resource != 0)
+            .ok_or(TransportError::Memory)
     }
 
     fn wait(&mut self, micros: u32) {
@@ -282,17 +292,22 @@ impl<P: Pilote> Transport for Porteur<P> {
     }
 }
 
+/// Les octets du blob d'une mémoire Vulkan de cette taille : des pages
+/// entières.
+fn whole(memory: u64, size: u64) -> Result<u64, TransportError> {
+    if memory == 0 || size == 0 || size > MAP_MAX {
+        return Err(TransportError::Memory);
+    }
+    size.div_ceil(PAGE)
+        .checked_mul(PAGE)
+        .ok_or(TransportError::Memory)
+}
+
 impl<P: Pilote> Porteur<P> {
     /// Un blob de la mémoire Vulkan de cet identifiant : sa ressource et sa
     /// projection, jugées.
     fn blob(&mut self, memory: u64, size: u64) -> Result<(u32, P::Memory), TransportError> {
-        if memory == 0 || size == 0 || size > MAP_MAX {
-            return Err(TransportError::Memory);
-        }
-        let bytes = size
-            .div_ceil(PAGE)
-            .checked_mul(PAGE)
-            .ok_or(TransportError::Memory)?;
+        let bytes = whole(memory, size)?;
         let (resource, mapped) = self
             .port
             .pilote

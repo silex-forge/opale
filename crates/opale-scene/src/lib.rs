@@ -366,9 +366,16 @@ impl Layer {
         }
         let caster = self.caster(shadow);
         let half = i64::from(shadow.reach.pixels() / 2);
+        // Un bord qui sort des nombres est ramené au premier : il est hors
+        // de tout écran, et l'autre bord garde son ombre.
+        let from = |edge: i32| {
+            i64::from(edge)
+                .saturating_sub(half)
+                .max(i64::from(i32::MIN))
+        };
         Rect::from_edges(
-            i64::from(caster.x).saturating_sub(half),
-            i64::from(caster.y).saturating_sub(half),
+            from(caster.x),
+            from(caster.y),
             caster.right().saturating_add(half),
             caster.bottom().saturating_add(half),
         )

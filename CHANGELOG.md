@@ -1,5 +1,36 @@
 # Journal des versions d'Opale
 
+## 0.12.1 — 2026-12-25 · « Ce qui est ouvert se referme »
+
+Sujet sensible (ce que l'écran montre, mémoire partagée). Suites d'une
+relecture indépendante de la 0.12.0 : douze constats, douze corrigés.
+
+- **Séance abandonnée** : elle est à qui l'a ouverte, avec un témoin de vie
+  joint à `OP_OPEN` ; son propriétaire mort, elle est fermée dans la seconde ;
+  après dix secondes de silence, un autre peut la remplacer (`garde`).
+- **Fermeture confirmée** : `STATUS_OK` seulement après la réponse du pilote ;
+  sans elle, `opaled` meurt et le pilote rend tout (`cloture`). L'image isolée
+  rend aussi sa session.
+- **Projections retirées jusqu'à la dernière page** : un retrait partiel est
+  repris ; incertain, la plage ne ressert jamais. Les plages rendues
+  resservent, et les sorties ne sont plus projetées (`projection`,
+  `Pilote::export`).
+- **Remise et restitution des sorties** : générations et acquittement dans
+  `OP_DRAW` ; `CarteVulkan::output_ready` et `release_output` ; une sortie lue
+  n'est pas réécrite. Offerte après sa première copie seulement.
+- **Zones** : une image laissée n'efface plus ce qu'elle avait changé.
+- **`open_outputs`** : budget jugé avant toute création ; après un refus en
+  route, plus d'autre essai jusqu'à la fermeture.
+- **Quota de flous** gardé aussi pour une image faite sans la scène.
+- **Délais** : horloge en panne, échéance comprise, nombre de tours borné
+  (`delai`).
+- **Fenêtre du pilote** : `opaled` finit entre deux sessions quand elle est
+  presque épuisée, pour être relancé.
+- Bureau d'essai sur un écran très bas ; ombre d'une couche aux coordonnées
+  extrêmes.
+- Rupture du protocole provisoire : `OP_OPEN` et `OP_DRAW` (`image`). Le
+  pilote de Quartz doit être celui de la même passe.
+
 ## 0.12.0 — 2026-12-25 · « Un verre vraiment dépoli »
 
 - **Flou plus large** : le verre dépoli (`Material::Blur`) floute en trois

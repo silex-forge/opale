@@ -12,18 +12,29 @@ use basalte_sys::{
     ACCESS_READ, ACCESS_WRITE, INIT_SELF, MAX_MAP_PAGES, ObjectType, Rights, handle_close,
     handle_info, memory_map, memory_unmap,
 };
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
+use opale_silex::projection::{Plages, retirer};
 use opale_venus::ring::Shared;
+use quartz_rt::say;
 
 const PAGE: u64 = 4096;
 /// Où les mémoires partagées sont projetées : à partir de 700 Gio, loin
-/// du tas (512 à 516 Gio). Une adresse n'est jamais redonnée : une
-/// projection oubliée ne retombe pas sur la mémoire suivante.
+/// du tas (512 à 516 Gio), sur 64 Gio. Une adresse n'est redonnée qu'une
+/// fois sa projection retirée en entier : une projection oubliée ne retombe
+/// pas sur la mémoire suivante.
 const BASE: u64 = 700 << 30;
-/// Le prochain début libre.
-static NEXT: AtomicU64 = AtomicU64::new(BASE);
-/// Fin de la plage : 64 Gio de projections dans la vie du service.
-const END: u64 = BASE + (64 << 30);
+static PLAGES: Plages = Plages::new(BASE, BASE + (64 << 30));
+
+/// Retire les `pages` pages projetées à `va` ; vrai si c'est fait en entier.
+fn unmap(va: u64, pages: u64) -> bool {
+    let done = retirer(va, pages, |va, left| {
+        memory_unmap(u64::from(INIT_SELF), va, left)
+    });
+    if !done {
+        say(b"opaled: projection not removed, its range is not used again\n");
+    }
+    done
+}
 
 /// Une mémoire partagée, projetée en lecture et en écriture.
 #[derive(Debug)]
@@ -78,10 +89,7 @@ impl Partage {
         let pages = bytes / PAGE;
         // Une page de garde après chaque projection.
         let span = bytes.checked_add(PAGE)?;
-        let va = NEXT.fetch_add(span, Ordering::Relaxed);
-        if va.checked_add(span)? > END {
-            return None;
-        }
+        let va = PLAGES.prendre(span)?;
         let mut done = 0;
         while done < pages {
             let count = pages.saturating_sub(done).min(MAX_MAP_PAGES);
@@ -96,7 +104,9 @@ impl Partage {
             )
             .is_err()
             {
-                let _ = memory_unmap(u64::from(INIT_SELF), va, done);
+                // Ce que l'appel refusé a projeté n'est pas connu : la plage
+                // ne ressert pas.
+                let _ = unmap(va, done);
                 return None;
             }
             done = done.saturating_add(count);
@@ -201,7 +211,11 @@ impl Shared for Partage {
 
 impl Drop for Partage {
     fn drop(&mut self) {
-        let _ = memory_unmap(u64::from(INIT_SELF), self.va, (self.len as u64) / PAGE);
+        let bytes = self.len as u64;
+        if unmap(self.va, bytes / PAGE) {
+            // Avec sa page de garde.
+            PLAGES.rendre(self.va, bytes.saturating_add(PAGE));
+        }
         let _ = handle_close(self.handle);
     }
 }

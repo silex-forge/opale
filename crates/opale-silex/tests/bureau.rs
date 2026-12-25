@@ -235,3 +235,17 @@ fn a_change_inside_a_window_redraws_that_zone_alone() {
         "{smallest} pixels au moins par image"
     );
 }
+
+/// Un écran si bas que la ligne du terminal n'y tient plus se compose quand
+/// même, et chaque image reste celle d'un écran refait en entier.
+#[test]
+fn a_small_screen_gets_every_image() {
+    for (width, height) in [(320, 100), (320, 106), (100, 40), (1, 1)] {
+        let mut carte = FausseCarte::new(width, height).unwrap();
+        let mut bureau = Bureau::new(&mut carte).unwrap();
+        for rank in 0..2 * IMAGES {
+            let drawn = bureau.draw(&mut carte);
+            assert!(drawn.is_ok(), "{width}×{height}, image {rank} : {drawn:?}");
+        }
+    }
+}

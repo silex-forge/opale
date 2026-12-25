@@ -227,6 +227,10 @@ fn bureau(dir: &Path) -> vtest::Result<bool> {
             let image = vraie
                 .draw(&mut carte)
                 .map_err(|e| format!("image {rank} : {e:?} {:?}", carte.fault()))?;
+            // Personne ne lit cette sortie : rendue aussitôt.
+            if let Some(resource) = carte.output() {
+                carte.release_output(resource);
+            }
             juge.draw(&mut fausse)
                 .map_err(|e| format!("image {rank}, carte logicielle : {e:?}"))?;
             let pixels = carte.pixels().map_err(|e| format!("relecture : {e:?}"))?;

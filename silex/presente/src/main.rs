@@ -25,6 +25,7 @@ use basalte_sys::{
     process_exit, thread_yield,
 };
 use opale_rendu::FausseCarte;
+use opale_silex::delai::Delai;
 use opale_silex::{image, premiere};
 use quartz_fb::RawRect;
 use quartz_rt::device::Region;
@@ -61,14 +62,15 @@ fn fail(why: &'static [u8]) -> ! {
     process_exit(1)
 }
 
-fn now() -> u64 {
-    clock_now(0).unwrap_or(u64::MAX)
+fn now() -> Option<u64> {
+    clock_now(0).ok()
 }
 
 /// Un appel à `opaled`, avec une mémoire jointe s'il y en a une.
 fn ask(buffer: &mut Buffer, words: Words, given: Option<u64>, timeout: u64) -> Option<Words> {
     if let Some(given) = given {
-        buffer.attach(given, Rights::READ.union(Rights::WRITE).union(Rights::MAP));
+        let wanted = Rights::READ.union(Rights::WRITE).union(Rights::MAP);
+        buffer.attach(given, wanted.union(Rights::TRANSFER));
     }
     let info = message_info(0, u64::from(given.is_some()), image::LABEL, false);
     let answer = buffer.call(OPALED, info, words, Some(timeout));
@@ -105,7 +107,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
     };
     buffer.open_log();
     // L'écran, par le chemin 2D : attendu tant que le pilote s'installe.
-    let end = now().saturating_add(SCREEN_NS);
+    let mut end = Delai::new(now(), SCREEN_NS);
     let (offer, scanout) = loop {
         let mut link = ScreenLink {
             endpoint: GPU,
@@ -118,7 +120,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         {
             break (offer, scanout);
         }
-        if now() > end {
+        if end.passe(now()) {
             fail(b"no screen");
         }
         thread_yield();
@@ -230,13 +232,13 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         .text(b" pixels\n")
         .say();
     #[cfg(feature = "essai-bureau")]
-    bureau::play(&mut buffer, width, height);
+    bureau::play(&mut buffer, all);
     #[cfg(feature = "essai-bloque")]
     {
         let (mut worst, mut failed, mut done) = (0_u64, 0_u64, 0_u64);
-        let end = now().saturating_add(14_000_000_000);
-        while now() < end {
-            let started = now();
+        let mut end = Delai::new(now(), 14_000_000_000);
+        while !end.passe(now()) {
+            let started = now().unwrap_or(0);
             let mut link = ScreenLink {
                 endpoint: GPU,
                 buffer: &mut buffer,
@@ -247,7 +249,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
             } else {
                 failed = failed.saturating_add(1);
             }
-            worst = worst.max(now().saturating_sub(started) / 1_000_000);
+            worst = worst.max(now().unwrap_or(u64::MAX).saturating_sub(started) / 1_000_000);
         }
         Line::new()
             .text(b"presente: presented ")

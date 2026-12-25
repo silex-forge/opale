@@ -519,3 +519,39 @@ fn lid_of(client: u32, n: u32) -> LayerId {
 fn lid(n: u32) -> LayerId {
     lid_of(0, n)
 }
+
+/// Une image faite à la main ne passe pas le quota de verres de la scène :
+/// neuf flous, dans une passe ou dans plusieurs, sont refusés avant tout
+/// appel à la carte ; huit passent.
+#[test]
+fn a_hand_made_frame_keeps_the_blur_quota() {
+    use opale_scene::{Draw, Frame, MAX_BLURS, Pass, Source};
+    let clip = Rect::new(0, 0, 16, 16);
+    let pass = |blurs: usize| Pass {
+        clip,
+        clear: RED,
+        draws: vec![
+            Draw {
+                dst: clip,
+                source: Source::Blur,
+                system: false,
+            };
+            blurs
+        ],
+    };
+    let mut carte = FausseCarte::new(16, 16).unwrap();
+    for passes in [
+        vec![pass(MAX_BLURS + 1)],
+        vec![pass(MAX_BLURS), pass(1)],
+        vec![pass(1); MAX_BLURS + 1],
+    ] {
+        let before = carte.pixels().to_vec();
+        assert_eq!(
+            render(&mut carte, &Frame { passes }),
+            Err(RenduError::TooLarge)
+        );
+        assert_eq!(carte.pixels(), before);
+    }
+    let passes = vec![pass(MAX_BLURS - 1), pass(1)];
+    assert!(render(&mut carte, &Frame { passes }).is_ok());
+}

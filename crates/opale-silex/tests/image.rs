@@ -5,8 +5,9 @@
 
 use opale_silex::image::{
     LABEL, MAX_SIDE, OP_CLOSE, OP_DRAW, OP_FRAME, OP_OPEN, OP_RESULT, STATUS_BAD_REQUEST, Seance,
-    bytes, frame, result, seance,
+    bytes, frame, remise, result, seance,
 };
+use opale_silex::remises::Issue;
 
 const BAD: Result<(u32, u32), u64> = Err(STATUS_BAD_REQUEST);
 
@@ -68,10 +69,23 @@ fn the_outcome_is_asked_exactly() {
 #[test]
 fn a_session_is_asked_exactly() {
     assert_eq!(
-        seance(LABEL, [OP_OPEN, 1280, 800, 0], 0),
+        seance(LABEL, [OP_OPEN, 1280, 800, 0], 1),
         Some(Seance::Open(1280, 800))
     );
-    assert_eq!(seance(LABEL, [OP_DRAW, 0, 0, 0], 0), Some(Seance::Draw));
+    assert_eq!(
+        seance(LABEL, [OP_DRAW, 0, 0, 0], 0),
+        Some(Seance::Draw(None))
+    );
+    // L'image d'avant, montrée ou laissée.
+    let last = u64::from(u32::MAX);
+    assert_eq!(
+        seance(LABEL, [OP_DRAW, 1, 0, 0], 0),
+        Some(Seance::Draw(Some((1, Issue::Montree))))
+    );
+    assert_eq!(
+        seance(LABEL, [OP_DRAW, last, 1, 0], 0),
+        Some(Seance::Draw(Some((u32::MAX, Issue::Laissee))))
+    );
     assert_eq!(seance(LABEL, [OP_CLOSE, 0, 0, 0], 0), Some(Seance::Close));
     for op in [OP_OPEN, OP_DRAW, OP_CLOSE] {
         let good = if op == OP_OPEN {
@@ -79,10 +93,14 @@ fn a_session_is_asked_exactly() {
         } else {
             [op, 0, 0, 0]
         };
-        assert_eq!(seance(LABEL ^ 1, good, 0), None);
-        assert_eq!(seance(LABEL, good, 1), None);
+        // Seule l'ouverture joint une poignée : le témoin de vie.
+        let handles = u8::from(op == OP_OPEN);
+        assert!(seance(LABEL, good, handles).is_some());
+        assert_eq!(seance(LABEL ^ 1, good, handles), None);
+        assert_eq!(seance(LABEL, good, handles ^ 1), None);
+        assert_eq!(seance(LABEL, good, 2), None);
         let [_, a, b, _] = good;
-        assert_eq!(seance(LABEL, [op, a, b, 1], 0), None);
+        assert_eq!(seance(LABEL, [op, a, b, 1], handles), None);
     }
     for size in [
         (0, 800),
@@ -91,10 +109,18 @@ fn a_session_is_asked_exactly() {
         (1, 4097),
         (1 << 32 | 16, 16),
     ] {
-        assert_eq!(seance(LABEL, [OP_OPEN, size.0, size.1, 0], 0), None);
+        assert_eq!(seance(LABEL, [OP_OPEN, size.0, size.1, 0], 1), None);
     }
-    assert_eq!(seance(LABEL, [OP_DRAW, 1, 0, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_DRAW, 0, 1, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_DRAW, 1, 2, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_DRAW, 1 << 32, 0, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_CLOSE, 0, 1, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_FRAME, 1280, 800, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_RESULT, 0, 0, 0], 0), None);
+}
+
+#[test]
+fn an_image_is_named_by_its_output_and_its_generation() {
+    assert_eq!(remise(0x101, 7), 0x7_0000_0101);
+    assert_eq!(remise(u32::MAX, u32::MAX), u64::MAX);
 }

@@ -1,9 +1,13 @@
 //! Pour le scénario `gpu-opale-bureau` : les images du bureau d'essai,
 //! rendues par `opaled` dans des sorties de la carte et montrées sans
-//! qu'un pixel passe par le processeur, chacune assez longtemps pour être capturée. Jamais livré.
+//! qu'un pixel passe par le processeur, chacune assez longtemps pour être
+//! capturée. Jamais livré.
 
+use basalte_sys::{Rights, handle_duplicate, memory_create};
 use opale_silex::image;
-use quartz_rt::{Buffer, Line, Say, ScreenLink, say};
+use opale_silex::remises::Issue;
+use quartz_fb::RawRect;
+use quartz_rt::{Buffer, Line, Say, ScreenLink, rights, say};
 use quartz_wire::{Words, gpu};
 
 use crate::{CALL_NS, FRAME_NS, GPU, ask, fail};
@@ -15,11 +19,11 @@ static TEST_BUILD: [u8; 41] = *b"QUARTZ-TEST-BUILD: presente essai-bureau\n";
 /// Ce que l'écran montre avant et après la séance, et chaque image.
 const HOLD_NS: u64 = 5_000_000_000;
 
-const DRAW: Words = [image::OP_DRAW, 0, 0, 0];
+const CLOSE: Words = [image::OP_CLOSE, 0, 0, 0];
 
 /// Une demande à `opaled` et son issue ; l'état doit être bon.
-fn request(buffer: &mut Buffer, words: Words) -> Words {
-    let taken = ask(buffer, words, None, CALL_NS);
+fn request(buffer: &mut Buffer, words: Words, given: Option<u64>) -> Words {
+    let taken = ask(buffer, words, given, CALL_NS);
     if taken != Some([image::STATUS_PENDING, 0, 0, 0]) {
         fail(b"request refused by opaled");
     }
@@ -29,57 +33,115 @@ fn request(buffer: &mut Buffer, words: Words) -> Words {
     }
 }
 
-pub fn play(buffer: &mut Buffer, width: u32, height: u32) {
-    let _ = quartz_rt::pause(HOLD_NS);
-    let size = [u64::from(width), u64::from(height)];
-    let open = [image::OP_OPEN, size[0], size[1], 0];
-    let [_, images, ..] = request(buffer, open);
-    for rank in 0..images {
-        show(buffer, rank);
+/// Une séance vue d'ici : la dernière image reçue, et ce qu'elle est
+/// devenue.
+struct Desk<'a> {
+    buffer: &'a mut Buffer,
+    before: Option<(u32, Issue)>,
+}
+
+impl<'a> Desk<'a> {
+    /// Ouvre une séance pour cet écran ; rend aussi son nombre d'images.
+    fn open(buffer: &'a mut Buffer, witness: u64, screen: RawRect) -> (Self, u64) {
+        let wanted = Rights::READ
+            .union(Rights::WRITE)
+            .union(Rights::MAP)
+            .union(Rights::TRANSFER);
+        let Ok(double) = handle_duplicate(witness, rights(wanted), 0, 0) else {
+            fail(b"witness not duplicated")
+        };
+        let side = |value: i32| u64::try_from(value).unwrap_or(0);
+        let words = [image::OP_OPEN, side(screen.x1), side(screen.y1), 0];
+        let [_, images, ..] = request(buffer, words, Some(double));
+        let before = None;
+        (Self { buffer, before }, images)
     }
-    // Le moteur écrit dans ses deux sorties, dont celle de l'image à
-    // l'écran, et personne ne présente : l'écran ne doit pas changer.
+
+    /// Demande l'image suivante : sa ressource, sa zone, sa durée. Elle est
+    /// laissée tant qu'elle n'est pas montrée.
+    fn draw(&mut self) -> (u32, u64, u64) {
+        let (generation, issue) = match self.before {
+            None => (0, 0),
+            Some((generation, Issue::Montree)) => (generation, 0),
+            Some((generation, Issue::Laissee)) => (generation, 1),
+        };
+        let words = [image::OP_DRAW, u64::from(generation), issue, 0];
+        let [_, name, zone, micros] = request(self.buffer, words, None);
+        let half = |value: u64| u32::try_from(value & 0xFFFF_FFFF).unwrap_or(0);
+        self.before = Some((half(name >> 32), Issue::Laissee));
+        (half(name), zone, micros)
+    }
+
+    /// Demande l'image suivante, et la fait montrer.
+    fn show(&mut self, rank: u64) {
+        let (resource, zone, micros) = self.draw();
+        let mut link = link(self.buffer);
+        let zones = gpu::unpack_rect(zone);
+        let Ok(shown) = gpu::show_blob(&mut link, resource, zones.as_slice()) else {
+            fail(b"output not shown")
+        };
+        // La réponse du pilote dit la copie finie : la sortie se rend.
+        self.before = self.before.map(|(last, _)| (last, Issue::Montree));
+        Line::new()
+            .text(b"presente: desk image ")
+            .decimal(rank)
+            .text(b" shown from resource ")
+            .decimal(u64::from(resource))
+            .text(b", ")
+            .decimal(shown.pixels)
+            .text(b" pixels changed, rendered in ")
+            .decimal(micros)
+            .text(b" us\n")
+            .say();
+        let _ = quartz_rt::pause(HOLD_NS);
+    }
+}
+
+fn link(buffer: &mut Buffer) -> ScreenLink<'_> {
+    ScreenLink {
+        endpoint: GPU,
+        buffer,
+        timeout: Some(CALL_NS),
+    }
+}
+
+/// L'image 2D, présentée après l'image neutre du pilote.
+fn again(buffer: &mut Buffer, screen: RawRect) {
+    let _ = quartz_rt::pause(HOLD_NS);
+    if gpu::present(&mut link(buffer), &[screen]).is_err() {
+        fail(b"present after a session");
+    }
+    say(b"presente: own image presented again\n");
+    let _ = quartz_rt::pause(HOLD_NS);
+}
+
+pub fn play(buffer: &mut Buffer, screen: RawRect) {
+    let _ = quartz_rt::pause(HOLD_NS);
+    // Le témoin de vie de ce processus : une page qu'il paie.
+    let Ok(witness) = memory_create(1) else {
+        fail(b"witness")
+    };
+    let (mut desk, images) = Desk::open(buffer, witness, screen);
+    for rank in 0..images {
+        desk.show(rank);
+    }
+    // Le moteur écrit dans ses deux sorties, et personne ne présente :
+    // l'écran ne doit pas changer.
     for _ in 0..2 {
-        request(buffer, DRAW);
+        desk.draw();
     }
     say(b"presente: two more images drawn, none presented\n");
     let _ = quartz_rt::pause(HOLD_NS);
-    request(buffer, [image::OP_CLOSE, 0, 0, 0]);
+    // Fermée : l'écran est à l'image neutre du pilote, jusqu'à ce que son
+    // détenteur présente.
+    request(buffer, CLOSE, None);
     say(b"presente: desk closed\n");
-    let _ = quartz_rt::pause(HOLD_NS);
+    again(buffer, screen);
     // Une seconde séance, dont le moteur meurt à la fermeture
     // (`opaled` construit avec `essai-bureau`) sans rien rendre.
-    request(buffer, open);
-    show(buffer, images);
-    let _ = ask(buffer, [image::OP_CLOSE, 0, 0, 0], None, CALL_NS);
+    let (mut desk, _) = Desk::open(buffer, witness, screen);
+    desk.show(images);
+    let _ = ask(buffer, CLOSE, None, CALL_NS);
     say(b"presente: desk left by its renderer\n");
-}
-
-/// Demande l'image suivante, et la fait montrer.
-fn show(buffer: &mut Buffer, rank: u64) {
-    let [_, resource, zone, micros] = request(buffer, DRAW);
-    let Ok(resource) = u32::try_from(resource) else {
-        fail(b"resource out of range")
-    };
-    let mut link = ScreenLink {
-        endpoint: GPU,
-        buffer: &mut *buffer,
-        timeout: Some(CALL_NS),
-    };
-    let zones = gpu::unpack_rect(zone);
-    let Ok(shown) = gpu::show_blob(&mut link, resource, zones.as_slice()) else {
-        fail(b"output not shown")
-    };
-    Line::new()
-        .text(b"presente: desk image ")
-        .decimal(rank)
-        .text(b" shown from resource ")
-        .decimal(u64::from(resource))
-        .text(b", ")
-        .decimal(shown.pixels)
-        .text(b" pixels changed, rendered in ")
-        .decimal(micros)
-        .text(b" us\n")
-        .say();
-    let _ = quartz_rt::pause(HOLD_NS);
+    again(buffer, screen);
 }

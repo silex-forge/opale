@@ -253,3 +253,22 @@ fn extreme_shadows_stay_in_the_screen() {
         }
     }
 }
+
+/// Une couche qui commence au bout des nombres et finit dans l'écran garde
+/// l'ombre de son bord visible : seul le bord hors de portée est coupé.
+#[test]
+fn a_layer_from_the_far_edge_keeps_the_shadow_of_its_visible_side() {
+    let [id, _] = ids();
+    let low = i32::MIN;
+    let to = |edge: i32| edge.abs_diff(low);
+    // Bord droit à 100 ; bord bas à 100. Demi-portée : 8.
+    for (rect, wanted) in [
+        (Rect::new(low, 40, to(100), 30), Rect::new(100, 40, 8, 30)),
+        (Rect::new(40, low, 30, to(100)), Rect::new(32, 100, 46, 8)),
+    ] {
+        let shadow = Shadow { drop: 0, ..SHADOW };
+        let mut scene = scene(&[layer(id, rect, Some(shadow))]);
+        let pieces = shadows(&whole(&mut scene));
+        assert!(pieces.contains(&wanted), "{rect:?} : {pieces:?}");
+    }
+}

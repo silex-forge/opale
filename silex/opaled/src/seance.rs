@@ -1,26 +1,28 @@
 //! Une séance : la carte reste ouverte d'une image à l'autre, et chaque
 //! image est dans une sortie que le pilote graphique montre telle quelle.
 
-use basalte_sys::{handle_close, receive};
+use basalte_sys::{Error, ObjectType, handle_close, handle_info, receive};
 use opale_silex::bureau::{Bureau, IMAGES};
+use opale_silex::cloture::tenir;
+use opale_silex::garde::Garde;
 use opale_silex::image::{
-    self, STATUS_BAD_REQUEST, STATUS_DEVICE, STATUS_OK, STATUS_PENDING, Seance,
+    self, STATUS_BAD_REQUEST, STATUS_BUSY, STATUS_OK, STATUS_PENDING, Seance,
 };
 use opale_silex::porteur::Porteur;
+use opale_silex::remises::Remises;
 use opale_vulkan::CarteVulkan;
 use quartz_fb::RawRect;
+use quartz_rt::block::peer_gone;
 use quartz_rt::{Line, Say, say};
 use quartz_wire::gpu::pack_rect;
 use quartz_wire::{Call, Words};
 
-use crate::{BUDGET, ENDPOINT, Gpu, STAGING, answer, now, open};
+use crate::{BUDGET, DEVICE, ENDPOINT, Gpu, STAGING, answer, now_ns, ring, settle, settled};
 
 /// Sorties : l'une à l'écran, l'autre où la carte écrit.
 const OUTPUTS: usize = 2;
 
 type Carte<'a, 'b> = CarteVulkan<&'a mut Porteur<&'b mut Gpu>>;
-
-const DEVICE: Words = [STATUS_DEVICE, 0, 0, 0];
 
 /// Marque des binaires d'essai : l'assemblage refuse une clé qui la porte.
 #[cfg(feature = "essai-bureau")]
@@ -38,46 +40,160 @@ fn die_on_second() {
     }
 }
 
-/// Joue une séance, de l'ouverture à la fermeture. Rend les mots de sa
-/// dernière issue ; tout ce qu'elle tenait est rendu à la carte.
-pub fn run(gpu: &mut Gpu, lifeline: u64, size: (u32, u32)) -> Words {
-    let outcome = match open(gpu, lifeline) {
-        Ok(mut porteur) => play(&mut porteur, size),
-        Err(refused) => return refused,
-    };
-    // Redire bonjour ferme l'ancienne session : le pilote remontre l'image
-    // du détenteur de l'écran, puis rend les sorties.
-    let _ = gpu.hello(lifeline);
-    say(b"opaled: session closed, outputs given back\n");
-    outcome
+/// Une séance demandée : par qui, pour quel écran, et son témoin de vie.
+pub struct Demande {
+    owner: u64,
+    witness: u64,
+    size: (u32, u32),
 }
 
-fn play(porteur: &mut Porteur<&mut Gpu>, size: (u32, u32)) -> Words {
-    let Some((mut carte, mut bureau)) = install(porteur, size) else {
+impl Demande {
+    /// Prend la poignée jointe : ce doit être une mémoire dont on peut voir
+    /// mourir le payeur. Sinon, elle est fermée.
+    pub fn new(owner: u64, witness: u64, size: (u32, u32)) -> Option<Self> {
+        // Fermée avec la demande, quoi qu'il en soit.
+        let asked = Self {
+            owner,
+            witness,
+            size,
+        };
+        let info = handle_info(witness, 0).ok()?;
+        // Le noyau dit la mort du payeur avant de juger les droits : aucun
+        // n'est exigé de cette poignée.
+        let memory = info.word & 0xFF == ObjectType::Memory as u64;
+        (memory && !peer_gone(witness)).then_some(asked)
+    }
+
+    /// L'étiquette de qui la demande.
+    pub fn owner(&self) -> u64 {
+        self.owner
+    }
+}
+
+impl Drop for Demande {
+    fn drop(&mut self) {
+        let _ = handle_close(self.witness);
+    }
+}
+
+/// Comment une séance finit.
+pub struct Fin {
+    /// Son issue, si quelqu'un l'attend.
+    pub outcome: Option<Words>,
+    /// La séance qui prend sa place.
+    pub next: Option<Demande>,
+}
+
+impl Fin {
+    const fn with(outcome: Words) -> Self {
+        Self {
+            outcome: Some(outcome),
+            next: None,
+        }
+    }
+}
+
+/// Joue une séance, de l'ouverture à la fermeture confirmée : tout ce
+/// qu'elle tenait est rendu à la carte.
+pub fn run(gpu: &mut Gpu, asked: Demande) -> Fin {
+    let bilan = tenir(gpu, |gpu| match ring(gpu) {
+        Some(mut porteur) => play(&mut porteur, &asked),
+        None => Fin::with(DEVICE),
+    });
+    match settled(bilan) {
+        Ok(end) => {
+            say(b"opaled: session closed, outputs given back\n");
+            end
+        }
+        Err(refused) => Fin::with(refused),
+    }
+}
+
+fn play(porteur: &mut Porteur<&mut Gpu>, asked: &Demande) -> Fin {
+    let Some((mut carte, mut bureau)) = install(porteur, asked.size) else {
         say(b"opaled: session refused by the card\n");
-        return DEVICE;
+        return Fin::with(DEVICE);
     };
+    let mut remises = Remises::new(OUTPUTS);
+    let mut garde = Garde::new(asked.owner, now_ns());
     let mut outcome = Some([STATUS_OK, u64::from(IMAGES), 0, 0]);
+    let abandoned = Fin {
+        outcome: None,
+        next: None,
+    };
     loop {
-        carte.transport().pilote().buffer.accept(0);
-        let Ok(message) = receive(ENDPOINT, u64::MAX) else {
-            continue;
+        // Regardé à son heure, même si d'autres appelants ne laissent pas
+        // la file se vider.
+        if garde.regard(now_ns()) && peer_gone(asked.witness) {
+            say(b"opaled: session owner gone\n");
+            return abandoned;
+        }
+        carte.transport().pilote().buffer.accept(1);
+        let message = match receive(ENDPOINT, garde.reveil()) {
+            Ok(message) => message,
+            Err(Error::TimedOut) => continue,
+            Err(_) => {
+                if garde.refus() {
+                    say(b"opaled: the kernel gives no more messages, session closed\n");
+                    return abandoned;
+                }
+                settle();
+                continue;
+            }
         };
         let call = Call::from_info(message.label, message.info, message.words);
-        if call.handles != 0 {
-            let _ = handle_close(carte.transport().pilote().buffer.received());
+        let handle = (call.handles != 0).then(|| carte.transport().pilote().buffer.received());
+        let asks = image::seance(call.label, call.words, call.handles);
+        let at = now_ns();
+        let own = garde.entendu(call.caller, at);
+        if let (Some(Seance::Open(width, height)), Some(handle)) = (asks, handle) {
+            if !garde.prenable(call.caller, at) {
+                let _ = handle_close(handle);
+                answer([STATUS_BUSY, 0, 0, 0]);
+                continue;
+            }
+            let Some(next) = Demande::new(call.caller, handle, (width, height)) else {
+                answer([STATUS_BAD_REQUEST, 0, 0, 0]);
+                continue;
+            };
+            answer([STATUS_PENDING, 0, 0, 0]);
+            say(b"opaled: session replaced\n");
+            return Fin {
+                outcome: None,
+                next: Some(next),
+            };
+        }
+        if let Some(handle) = handle {
+            let _ = handle_close(handle);
+        }
+        if !own {
+            answer([STATUS_BUSY, 0, 0, 0]);
+            continue;
         }
         let refused = [STATUS_BAD_REQUEST, 0, 0, 0];
         if image::result(call.label, call.words, call.handles) {
             answer(outcome.take().unwrap_or(refused));
             continue;
         }
-        match image::seance(call.label, call.words, call.handles) {
-            Some(Seance::Draw) => {
+        match asks {
+            Some(Seance::Draw(before)) => {
+                if let Some((generation, issue)) = before {
+                    let Some(freed) = remises.regler(generation, issue) else {
+                        answer(refused);
+                        continue;
+                    };
+                    for resource in freed.into_iter().flatten() {
+                        carte.release_output(resource);
+                    }
+                }
+                if !remises.place() || !carte.output_ready() {
+                    answer([STATUS_BUSY, 0, 0, 0]);
+                    continue;
+                }
                 answer([STATUS_PENDING, 0, 0, 0]);
-                let Some(drawn) = draw(&mut carte, &mut bureau) else {
+                let Some(drawn) = draw(&mut carte, &mut bureau, &mut remises, asked.size) else {
                     say(b"opaled: image refused by the card, session closed\n");
-                    return DEVICE;
+                    return Fin::with(DEVICE);
                 };
                 outcome = Some(drawn);
             }
@@ -85,31 +201,24 @@ fn play(porteur: &mut Porteur<&mut Gpu>, size: (u32, u32)) -> Words {
                 answer([STATUS_PENDING, 0, 0, 0]);
                 #[cfg(feature = "essai-bureau")]
                 die_on_second();
-                return [STATUS_OK, 0, 0, 0];
+                return Fin::with([STATUS_OK, 0, 0, 0]);
             }
             Some(Seance::Open(..)) | None => answer(refused),
         }
     }
 }
 
-/// Ouvre la carte et ses sorties, les offre à l'écran, pose le bureau.
+/// Ouvre la carte et ses sorties, et pose le bureau. Rien n'est encore offert
+/// à l'écran : une sortie jamais remplie porterait n'importe quoi.
 fn install<'a, 'b>(
     porteur: &'a mut Porteur<&'b mut Gpu>,
     size: (u32, u32),
 ) -> Option<(Carte<'a, 'b>, Bureau)> {
     let mut carte = CarteVulkan::new(porteur, size.0, size.1, STAGING, BUDGET).ok()?;
     carte.open_outputs(OUTPUTS).ok()?;
-    let stride = carte.stride();
-    let mut outputs = [0; OUTPUTS];
-    for (slot, resource) in outputs.iter_mut().zip(carte.outputs()) {
-        *slot = resource;
-    }
-    for resource in outputs {
-        carte.transport().pilote().offer(resource, size, stride)?;
-    }
     let bureau = Bureau::new(&mut carte).ok()?;
     Line::new()
-        .text(b"opaled: 2 outputs offered to the screen, ")
+        .text(b"opaled: 2 outputs ready, ")
         .decimal(carte.used() >> 10)
         .text(b" KiB of the card held\n")
         .say();
@@ -117,17 +226,29 @@ fn install<'a, 'b>(
 }
 
 /// L'image suivante : les mots de son issue.
-fn draw(carte: &mut Carte, bureau: &mut Bureau) -> Option<Words> {
-    let started = now();
+fn draw(
+    carte: &mut Carte,
+    bureau: &mut Bureau,
+    remises: &mut Remises,
+    size: (u32, u32),
+) -> Option<Words> {
+    let started = now_ns();
     let image = bureau.draw(carte).ok()?;
-    let micros = now().saturating_sub(started) / 1000;
+    let micros = now_ns().saturating_sub(started) / 1000;
     let resource = carte.output()?;
+    let given = remises.remettre(resource, image.zone);
+    if given.neuve {
+        // Remplie en entier par cette première copie : elle peut se montrer.
+        let stride = carte.stride();
+        carte.transport().pilote().offer(resource, size, stride)?;
+    }
     let edge = |value: i64| i32::try_from(value).unwrap_or(i32::MAX);
     let zone = pack_rect(RawRect {
-        x0: image.zone.x,
-        y0: image.zone.y,
-        x1: edge(image.zone.right()),
-        y1: edge(image.zone.bottom()),
+        x0: given.zone.x,
+        y0: given.zone.y,
+        x1: edge(given.zone.right()),
+        y1: edge(given.zone.bottom()),
     });
-    Some([STATUS_OK, u64::from(resource), zone, micros])
+    let name = image::remise(resource, given.generation);
+    Some([STATUS_OK, name, zone, micros])
 }

@@ -7,9 +7,11 @@
 //! carte copie elle-même dans la sortie suivante les zones qui ont changé
 //! depuis que cette sortie a servi : aucun pixel ne passe par le processeur.
 //!
-//! Les sorties tournent : celle que l'écran montre n'est pas celle où la
-//! carte écrit. Avec une seule, l'écran pourrait montrer une image à moitié
-//! copiée.
+//! Les sorties tournent, et chacune est **remise** à qui montre l'image dès
+//! qu'elle est remplie : elle ne se réécrit pas avant d'avoir été rendue
+//! ([`CarteVulkan::release_output`]), sans quoi l'écran pourrait montrer une
+//! image à moitié copiée. Une image qui n'aurait pas de sortie où aller est
+//! refusée avant sa première commande.
 
 use super::{
     CarteError, CarteVulkan, Cause, Erreur, Tampon, Transport, TransportError,
@@ -31,6 +33,8 @@ pub(super) struct Sortie {
     resource: u32,
     /// Ce qui a changé à l'écran depuis qu'elle a été remplie.
     late: Vec<Rect>,
+    /// Remplie, et pas encore rendue par qui la lit.
+    lent: bool,
 }
 
 impl<T: Transport> CarteVulkan<T> {
@@ -42,16 +46,25 @@ impl<T: Transport> CarteVulkan<T> {
     }
 
     /// Ouvre `count` sorties, comptées dans le budget de la carte ; à faire
-    /// une fois, hors d'une image. Refusé, la carte reste sans sortie ; ce
-    /// qui a été créé est rendu à la fermeture.
+    /// une fois, hors d'une image. Refusé, la carte reste sans sortie. Un
+    /// budget trop court pour toutes est refusé sans rien créer ; un refus
+    /// venu en route laisse des objets que seule la fermeture rend (une
+    /// exportation ne se défait pas une à une), et aucune autre ouverture
+    /// n'est tentée d'ici là ([`CarteError::Sequence`]).
     pub fn open_outputs(&mut self, count: usize) -> Result<(), CarteError> {
         if count == 0 || count > MAX_OUTPUTS {
             return Err(CarteError::Size);
         }
-        if !self.outputs.is_empty() || self.pass.is_some() || self.recording {
+        if !self.outputs.is_empty() || self.spent || self.pass.is_some() || self.recording {
             return Err(CarteError::Sequence);
         }
         self.ready()?;
+        let wanted = u64::try_from(count)
+            .ok()
+            .and_then(|count| self.output_size().checked_mul(count));
+        if wanted.is_none_or(|wanted| wanted > self.budget.saturating_sub(self.used)) {
+            return Err(CarteError::Budget);
+        }
         self.lien.start();
         let mut opened = Vec::new();
         let done = (0..count).try_for_each(|_| {
@@ -61,13 +74,19 @@ impl<T: Transport> CarteVulkan<T> {
         });
         let done = done.map_err(|e| self.device_error(e));
         self.rest();
+        self.spent = done.is_err();
         done?;
         self.outputs = opened;
         Ok(())
     }
 
+    /// Octets d'une sortie, avant l'arrondi de l'hôte.
+    fn output_size(&self) -> u64 {
+        u64::from(self.stride()).saturating_mul(u64::from(self.height))
+    }
+
     fn open_output(&mut self, opened: &[Sortie]) -> Result<Sortie, Erreur> {
-        let size = u64::from(self.stride()).saturating_mul(u64::from(self.height));
+        let size = self.output_size();
         // Les sorties sont au système : sa réserve leur est ouverte.
         let room = self.budget.saturating_sub(self.used);
         let tampon = Tampon::new(
@@ -98,6 +117,7 @@ impl<T: Transport> CarteVulkan<T> {
             buffer: tampon.buffer,
             resource,
             late: alloc::vec![Rect::new(0, 0, self.width, self.height)],
+            lent: false,
         })
     }
 
@@ -114,6 +134,30 @@ impl<T: Transport> CarteVulkan<T> {
         Some(output.resource)
     }
 
+    /// Le rang de la sortie de la prochaine image.
+    fn next_output(&self) -> usize {
+        self.current.map_or(0, |current| {
+            let next = current.saturating_add(1);
+            if next < self.outputs.len() { next } else { 0 }
+        })
+    }
+
+    /// La prochaine image a-t-elle une sortie où aller ? Vrai aussi pour une
+    /// carte sans sortie.
+    #[must_use]
+    pub fn output_ready(&self) -> bool {
+        self.outputs
+            .get(self.next_output())
+            .is_none_or(|output| !output.lent)
+    }
+
+    /// Qui montrait cette sortie a fini de la lire : elle peut resservir.
+    /// Faux si aucune n'a ce numéro.
+    pub fn release_output(&mut self, resource: u32) -> bool {
+        let found = self.outputs.iter_mut().find(|o| o.resource == resource);
+        found.map(|output| output.lent = false).is_some()
+    }
+
     /// Cette zone de l'écran va changer : toutes les sorties l'ont à refaire.
     pub(super) fn late(&mut self, zone: Rect) {
         for output in &mut self.outputs {
@@ -124,10 +168,7 @@ impl<T: Transport> CarteVulkan<T> {
     /// Enregistre la copie, dans la sortie suivante, de ce qui lui manque ;
     /// rend son rang.
     pub(super) fn fill_next(&mut self) -> Result<Option<usize>, Erreur> {
-        let next = self.current.map_or(0, |current| {
-            let next = current.saturating_add(1);
-            if next < self.outputs.len() { next } else { 0 }
-        });
+        let next = self.next_output();
         let stride = self.stride();
         let Some(output) = self.outputs.get(next) else {
             return Ok(None);
@@ -147,6 +188,7 @@ impl<T: Transport> CarteVulkan<T> {
     pub(super) fn filled(&mut self, rank: Option<usize>) {
         if let Some(output) = rank.and_then(|rank| self.outputs.get_mut(rank)) {
             output.late.clear();
+            output.lent = true;
             self.current = rank;
         }
     }

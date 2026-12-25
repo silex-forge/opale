@@ -7,6 +7,10 @@
 //!   Venus sous Linux.
 //! - [`bureau`] : les images du bureau d'essai, composées l'une après
 //!   l'autre par la même carte.
+//! - [`cloture`], [`garde`], [`remises`], [`delai`], [`projection`] : ce que
+//!   le service décide (rendre une session à coup sûr, à qui est la séance,
+//!   quelles sorties sont lues, quand renoncer, où projeter), sans noyau,
+//!   pour l'essayer ici.
 //! - [`premiere`] : la première image, une surface composée par le
 //!   planificateur, et sa référence calculée sans carte.
 //!
@@ -19,6 +23,11 @@
 extern crate alloc;
 
 pub mod bureau;
+pub mod cloture;
+pub mod delai;
+pub mod garde;
 pub mod image;
 pub mod porteur;
 pub mod premiere;
+pub mod projection;
+pub mod remises;

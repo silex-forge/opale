@@ -1512,8 +1512,17 @@ fn last_copy(carte: &mut CarteVulkan<&mut Docile>, since: usize) -> (u64, Vec<(u
     )
 }
 
-/// Rend l'image de la scène et la dit rendue ; rend le rang d'avant.
+/// Rend l'image de la scène et la dit rendue ; rend le rang d'avant. Les
+/// sorties d'avant ont été lues.
 fn show(carte: &mut CarteVulkan<&mut Docile>, scene: &mut Scene) -> usize {
+    let read: Vec<u32> = carte.outputs().collect();
+    for resource in read {
+        assert!(carte.release_output(resource));
+    }
+    show_unread(carte, scene)
+}
+
+fn show_unread(carte: &mut CarteVulkan<&mut Docile>, scene: &mut Scene) -> usize {
     let since = carte.transport().log.len();
     render(carte, &scene.frame()).unwrap();
     scene.done();
@@ -1634,6 +1643,11 @@ fn outputs_are_judged_like_everything_else() {
         carte.end().unwrap();
         carte.present().unwrap();
         assert_eq!(carte.output(), Some(0x101));
+        assert_eq!(
+            carte.begin(Rect::new(0, 0, 32, 32), 0),
+            Err(CarteError::Sequence)
+        );
+        assert!(carte.release_output(0x101));
     }
     drop(carte);
 
@@ -1651,9 +1665,28 @@ fn outputs_are_judged_like_everything_else() {
     let mut host = Docile::new();
     let mut carte =
         CarteVulkan::new(&mut host, 32, 32, STAGING, 8192 + STAGING as u64 + 8192).unwrap();
-    assert_eq!(carte.open_outputs(2), Err(CarteError::Budget));
-    assert_eq!(carte.transport().exported.len(), 1);
-    assert_eq!(carte.used(), 8192 + STAGING as u64 + 8192);
+    let since = carte.transport().log.len();
+    for _ in 0..3 {
+        assert_eq!(carte.open_outputs(2), Err(CarteError::Budget));
+    }
+    assert_eq!(carte.transport().log.len(), since, "rien n'est créé");
+    assert_eq!(carte.transport().exported.len(), 0);
+    assert_eq!(carte.used(), 8192 + STAGING as u64);
+    // Refusée sans rien laisser : une ouverture plus petite passe.
+    carte.open_outputs(1).unwrap();
+    carte.close().unwrap();
+
+    // Refusée après avoir exporté : rien ne se rend un à un, et rien de
+    // plus n'est tenté jusqu'à la fermeture.
+    let mut host = Docile::new();
+    host.same_resource = Some(0x100);
+    let mut carte = open(&mut host);
+    assert_eq!(carte.open_outputs(2), Err(CarteError::Device));
+    let held = carte.transport().exported.len();
+    for _ in 0..3 {
+        assert_eq!(carte.open_outputs(1), Err(CarteError::Sequence));
+    }
+    assert_eq!(carte.transport().exported.len(), held);
     carte.close().unwrap();
 
     // Un tampon annoncé plus petit que l'image : la carte écrirait au-delà.
@@ -1673,4 +1706,38 @@ fn outputs_are_judged_like_everything_else() {
     assert!(carte.lost());
     carte.close().unwrap();
     assert_eq!(host.after_timeout, 0);
+}
+
+/// Une sortie remise au détenteur de l'écran ne se réécrit pas avant qu'il
+/// l'ait rendue : la carte refuse l'image avant de la commencer.
+#[test]
+fn an_output_still_being_read_is_never_written() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.open_outputs(2).unwrap();
+    let mut scene = scene();
+    let damage = |scene: &mut Scene| scene.damage(lid(2), Rect::new(0, 0, 8, 8)).unwrap();
+    show_unread(&mut carte, &mut scene);
+    damage(&mut scene);
+    show_unread(&mut carte, &mut scene);
+    // Les deux sont dehors.
+    assert!(!carte.output_ready());
+    damage(&mut scene);
+    let since = carte.transport().log.len();
+    assert!(render(&mut carte, &scene.frame()).is_err());
+    let copies = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT, since)
+        .len();
+    assert_eq!(copies, 0, "sortie réécrite pendant qu'on la lit");
+    assert_eq!(carte.output(), Some(0x102));
+    // Rendre la seconde ne libère pas la première, qui vient ensuite.
+    assert!(carte.release_output(0x102));
+    assert!(!carte.output_ready());
+    assert!(!carte.release_output(0x999), "inconnue");
+    assert!(carte.release_output(0x101));
+    assert!(carte.output_ready());
+    show(&mut carte, &mut scene);
+    assert_eq!(carte.output(), Some(0x101));
+    carte.close().unwrap();
 }

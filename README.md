@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.12.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+**État : 0.12.1** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
 la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
@@ -1090,10 +1090,14 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   qu'une fois ses octets exécutés, et ferme la session après une seconde :
   un contexte occupé retiendrait, à la création suivante, toute la file de
   la carte virtuelle, l'écran avec (mesuré, scénario `gpu-opale-retenu`).
-- **La fenêtre d'une session** (256 Mio sur le banc) se range bout à bout ;
-  quand la fin ne suffit plus, le trou d'un blob détruit ressert. Aucun
-  trou assez grand : le pilote répond `STATUS_WINDOW`, et il faut rouvrir
-  une session.
+- **La fenêtre du pilote** (256 Mio sur le banc) se range bout à bout, et une
+  plage confiée ne ressert pas tant qu'`opaled` vit : le noyau ne sait pas
+  encore retirer une projection (demande OB-6). `opaled` compte ce qu'il a
+  pris ; quand le reste ne suffit plus à sa plus grosse session, il finit
+  entre deux, l'issue prise, et doit être relancé (`cloture::Usure`).
+- **Une session est rendue à coup sûr** (`cloture::tenir`) : `STATUS_OK`
+  n'est dit qu'une fois la fermeture confirmée par le pilote ; sans cette
+  preuve le service meurt, et son témoin de vie fait rendre le reste.
 - **Tout est jugé** : taille exacte et droits de chaque poignée de blob,
   taille et droits de la mémoire du client, états et délais du pilote. Un
   refus est rendu à qui a demandé l'image ; il ne tue pas le service.
@@ -1119,7 +1123,16 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   ne peut pas lui être retirée. Le pilote en prend donc une copie privée,
   des seules zones changées.
 - **L'image quitte l'écran avec son offre** : séance fermée ou moteur mort,
-  le pilote remontre l'image 2D du détenteur de l'écran.
+  le pilote montre son image neutre, noire, et le détenteur de l'écran
+  présente la sienne.
+- **À qui est la séance** (`garde`) : à qui l'a ouverte, qui joint un témoin
+  de vie ; mort, elle est fermée dans la seconde. Les autres reçoivent
+  `STATUS_BUSY` ; après dix secondes de silence, une autre ouverture peut la
+  remplacer. Un bureau immobile que personne ne remplace garde son image.
+- **Une sortie lue n'est pas réécrite** (`remises`) : chaque image a une
+  génération, et l'appelant dit avec `OP_DRAW` si la précédente a été montrée
+  ou laissée. Les zones d'une image partent de la dernière **montrée**. Une
+  sortie n'est offerte à l'écran qu'après sa première copie, qui est entière.
 - La séance tient sa mémoire jusqu'au bout : 31 696 Kio en 1280 × 800 pour
   le bureau d'essai,
   tampon de téléversement de 8 Mio compris.
@@ -1156,7 +1169,8 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   montrées par les deux sorties tour à tour, chacune **identique au pixel**
   à sa référence ; le moteur écrit ensuite dans ses deux sorties sans que
   personne présente, l'écran ne change pas ; séance fermée, puis moteur
-  mort avec son image à l'écran, l'image 2D revient, identique.
+  mort avec son image à l'écran : écran neutre, puis l'image 2D que son
+  détenteur présente, identique.
 
 ### Ce qui ne l'est pas
 
@@ -1165,10 +1179,14 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   les demandes à Jaspe).
 - `opaled` ne vérifie pas que l'hôte rend sur une carte matérielle (le
   banc de l'hôte, lui, le vérifie).
-- `opaled` sert quiconque tient un point d'appel vers lui, et ne détruit
-  pas ses blobs un à un : la session suivante rend tout.
+- `opaled` sert quiconque tient un point d'appel vers lui, un à la fois, et
+  ne détruit pas ses blobs un à un : la fermeture de la session rend tout.
+- La fermeture non confirmée, le demandeur mort en séance, la séance
+  remplacée et la fenêtre épuisée sont essayés dans leurs décisions
+  (`tests/service.rs`), pas joués sur Silex.
 - Les services de `silex/` n'ont pas d'essai d'hôte ; leur logique jugée
-  est dans `opale-silex` (porteur, protocole), qui en a.
+  est dans `opale-silex` (porteur, protocole, clôture, garde, remises,
+  délais, projections), qui en a.
 - Rien derrière IOMMU, rien sur le matériel réel.
 
 ## Vérifier

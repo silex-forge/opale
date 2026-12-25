@@ -14,13 +14,32 @@
 //! | Demande | Mots, joints | Réponse |
 //! |---|---|---|
 //! | une image | [`OP_FRAME`], largeur, hauteur, 0, et **une poignée** : la mémoire où écrire | [`STATUS_PENDING`] : demande prise, ou un refus |
-//! | ouvrir une séance | [`OP_OPEN`], largeur, hauteur, 0 | [`STATUS_PENDING`], ou un refus |
+//! | ouvrir une séance | [`OP_OPEN`], largeur, hauteur, 0, et **une poignée** : le témoin de vie | [`STATUS_PENDING`], ou un refus |
 //! | — son issue | [`OP_RESULT`] | état, images de la séance, 0, 0 |
-//! | l'image suivante | [`OP_DRAW`], 0, 0, 0 | [`STATUS_PENDING`], ou un refus |
-//! | — son issue | [`OP_RESULT`] | état, ressource, zone changée (rectangle du protocole d'écran), durée du rendu en microsecondes |
+//! | l'image suivante | [`OP_DRAW`], génération de l'image d'avant (0 : rien à en dire), 0 : montrée ou 1 : laissée, 0 | [`STATUS_PENDING`], ou un refus |
+//! | — son issue | [`OP_RESULT`] | état, ressource et génération ([`remise`]), zone changée depuis la dernière image montrée (rectangle du protocole d'écran), durée du rendu en microsecondes |
 //! | fermer la séance | [`OP_CLOSE`], 0, 0, 0 | [`STATUS_PENDING`], ou un refus |
 //! | — son issue | [`OP_RESULT`] | état, 0, 0, 0 : tout est rendu à la carte |
 //! | l'issue | [`OP_RESULT`], 0, 0, 0 | état, largeur, hauteur, commandes Venus exécutées |
+//!
+//! # Une séance
+//!
+//! Elle est à qui l'a ouverte ([`crate::garde`]) : tout autre appelant
+//! reçoit [`STATUS_BUSY`], sauf pour ouvrir la sienne après un long silence
+//! de celui-là. Le **témoin de vie** est une mémoire que l'appelant paie :
+//! mort, sa séance est fermée dans la seconde. Rouvrir remplace sa propre
+//! séance.
+//!
+//! Une image est **remise** avec son issue, et sa sortie est à l'appelant
+//! jusqu'à ce qu'il dise ce qu'il en a fait ([`crate::remises`]) : montrée,
+//! une fois la réponse du pilote graphique reçue, ou laissée. Sans sortie
+//! libre, [`STATUS_BUSY`]. Une génération qui n'est pas dehors est refusée
+//! ([`STATUS_BAD_REQUEST`]).
+//!
+//! La fermeture n'est dite bonne qu'une fois confirmée par le pilote
+//! graphique ; sans cette preuve, le service meurt, et l'appel de l'issue
+//! échoue. L'écran montre alors l'image neutre du pilote : c'est au
+//! détenteur de l'écran de présenter la sienne.
 //!
 //! Basalte n'a pas de réponse différée : la demande est prise aussitôt,
 //! le rendu se fait ensuite, et l'issue est servie quand le service
@@ -28,6 +47,8 @@
 //!
 //! Les pixels sont écrits ligne par ligne, sans pas : `0xFFRRGGBB`
 //! petit-boutiste, quatre octets par pixel.
+
+use crate::remises::Issue;
 
 /// Étiquette du protocole.
 pub const LABEL: u32 = 0x4F50_0001;
@@ -53,6 +74,9 @@ pub const STATUS_DEVICE: u64 = 3;
 
 /// État : demande prise, l'issue est à demander.
 pub const STATUS_PENDING: u64 = 4;
+
+/// État : la séance est à un autre, ou aucune sortie n'est libre.
+pub const STATUS_BUSY: u64 = 5;
 
 /// Côté d'une image, au plus.
 pub const MAX_SIDE: u32 = 4096;
@@ -97,8 +121,8 @@ pub const fn frame(
 pub enum Seance {
     /// L'ouvrir sur un écran de cette taille.
     Open(u32, u32),
-    /// L'image suivante.
-    Draw,
+    /// L'image suivante ; ce qu'est devenue l'image de cette génération.
+    Draw(Option<(u32, Issue)>),
     /// La fermer.
     Close,
 }
@@ -107,15 +131,32 @@ pub enum Seance {
 /// exactement une.
 #[must_use]
 pub const fn seance(label: u32, words: [u64; 4], handles: u8) -> Option<Seance> {
-    if label != LABEL || handles != 0 {
+    if label != LABEL {
         return None;
     }
+    if handles != 0 {
+        return match (words, handles) {
+            ([OP_OPEN, width, height, 0], 1) => match side(width, height) {
+                Some((width, height)) => Some(Seance::Open(width, height)),
+                None => None,
+            },
+            _ => None,
+        };
+    }
     match words {
-        [OP_OPEN, width, height, 0] => match side(width, height) {
-            Some((width, height)) => Some(Seance::Open(width, height)),
-            None => None,
-        },
-        [OP_DRAW, 0, 0, 0] => Some(Seance::Draw),
+        [OP_DRAW, 0, 0, 0] => Some(Seance::Draw(None)),
+        // Bornée par le filtre : elle tient dans 32 bits.
+        #[allow(clippy::cast_possible_truncation)]
+        [OP_DRAW, generation, issue @ (0 | 1), 0]
+            if generation != 0 && generation <= u32::MAX as u64 =>
+        {
+            let issue = if issue == 0 {
+                Issue::Montree
+            } else {
+                Issue::Laissee
+            };
+            Some(Seance::Draw(Some((generation as u32, issue))))
+        }
         [OP_CLOSE, 0, 0, 0] => Some(Seance::Close),
         _ => None,
     }
@@ -129,6 +170,12 @@ const fn side(width: u64, height: u64) -> Option<(u32, u32)> {
     // Bornés ci-dessus : les deux tiennent dans 32 bits.
     #[allow(clippy::cast_possible_truncation)]
     Some((width as u32, height as u32))
+}
+
+/// Le mot qui nomme une image rendue : sa sortie, et sa génération au-dessus.
+#[must_use]
+pub const fn remise(resource: u32, generation: u32) -> u64 {
+    resource as u64 | (generation as u64) << 32
 }
 
 /// Vrai si c'est exactement la demande de l'issue.

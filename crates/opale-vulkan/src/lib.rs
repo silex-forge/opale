@@ -457,6 +457,9 @@ pub struct CarteVulkan<T: Transport> {
     /// la dernière image.
     outputs: Vec<sorties::Sortie>,
     current: Option<usize>,
+    /// Une ouverture des sorties a échoué en route : des objets sont peut-être
+    /// restés chez l'hôte.
+    spent: bool,
 }
 
 fn bounds(what: &'static str) -> Erreur {
@@ -1584,6 +1587,7 @@ impl<T: Transport> CarteVulkan<T> {
             system_used: 0,
             outputs: Vec::new(),
             current: None,
+            spent: false,
         };
 
         // --- L'écran et le relais naissent noirs et transparents, en
@@ -2599,6 +2603,11 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         }
         if clip.is_empty() || !Rect::new(0, 0, self.width, self.height).contains(&clip) {
             return Err(CarteError::Bounds);
+        }
+        // Une sortie que l'écran lit encore ne se réécrit pas : l'image
+        // attend, sans rien commencer.
+        if !self.output_ready() {
+            return Err(CarteError::Sequence);
         }
         self.ready()?;
         // Avant la première commande : une image arrêtée en route laisse la
