@@ -826,7 +826,7 @@ fn a_blur_goes_through_the_relay_and_comes_back_to_the_screen() {
         opaque: false,
     };
     carte.draw(&couche).unwrap();
-    carte.draw(&Tirage::Flou { dst }).unwrap();
+    carte.draw(&Tirage::Flou { dst, pas: 2 }).unwrap();
     // La passe continue après le flou, sur l'écran.
     carte.draw(&couche).unwrap();
     carte.end().unwrap();
@@ -860,10 +860,10 @@ fn a_blur_goes_through_the_relay_and_comes_back_to_the_screen() {
         "(4, 8, 16, 8) sur 32 × 32"
     );
     assert_eq!(rows[4..8], [0.125, 0.25, 0.5, 0.25]);
-    // Le pas d'un texel et les centres des texels de bord, le long des
+    // Le pas de deux texels et les centres des texels de bord, le long des
     // lignes puis des colonnes.
-    assert_eq!(rows[8..11], [1.0 / 32.0, 4.5 / 32.0, 19.5 / 32.0]);
-    assert_eq!(columns[8..11], [1.0 / 32.0, 8.5 / 32.0, 15.5 / 32.0]);
+    assert_eq!(rows[8..11], [2.0 / 32.0, 4.5 / 32.0, 19.5 / 32.0]);
+    assert_eq!(columns[8..11], [2.0 / 32.0, 8.5 / 32.0, 15.5 / 32.0]);
     // Les deux passes du flou remplacent : pas de mélange, tout est écrit.
     let bound: Vec<u64> = host
         .of(VK_COMMAND_TYPE_vkCmdBindPipeline_EXT, since)
@@ -885,6 +885,7 @@ fn a_blur_out_of_its_pass_is_refused_without_a_command() {
     let mut carte = open(&mut host);
     let since = carte.transport().log.len();
     let blur = |x: i32, w: u32| Tirage::Flou {
+        pas: 1,
         dst: Rect::new(x, 8, w, 4),
     };
     assert_eq!(carte.draw(&blur(8, 4)), Err(CarteError::Sequence));
@@ -986,7 +987,7 @@ fn a_staging_buffer_announced_larger_is_judged_with_the_relay() {
 #[test]
 fn zones_in_a_cross_and_two_glasses_keep_every_pass_synchronized() {
     // Deux zones en croix : deux passes qui se recouvrent, sans flou. Puis
-    // deux verres : le relais sert deux fois, l'écran est rouvert deux fois.
+    // deux verres : le relais sert trois fois par verre, l'écran est rouvert autant.
     // L'hôte refuse toute passe qui garde une image écrite sans dépendance,
     // tout tirage ou toute copie qui la lit sans barrière.
     let mut host = Docile::new();
@@ -1020,7 +1021,8 @@ fn zones_in_a_cross_and_two_glasses_keep_every_pass_synchronized() {
     }
     scene.damage(lid(1), Rect::new(0, 0, 32, 32)).unwrap();
     let stats = render(&mut carte, &scene.frame()).unwrap();
-    assert_eq!((stats.passes, stats.draws), (1, 5));
+    // La couche du fond, et pour chaque verre trois tours et son contenu.
+    assert_eq!((stats.passes, stats.draws), (1, 9));
     carte.pixels().unwrap();
     render(&mut carte, &scene.frame()).unwrap();
     carte.close().unwrap();

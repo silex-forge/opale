@@ -2176,7 +2176,7 @@ impl<T: Transport> CarteVulkan<T> {
     /// Le flou de `dst`, dans la passe `clip` de l'écran : la passe est
     /// fermée, les lignes sont floutées de l'écran vers le relais, puis les
     /// colonnes du relais vers l'écran, dans la passe rouverte.
-    fn blur(&mut self, clip: Rect, dst: Rect) -> Result<(), Erreur> {
+    fn blur(&mut self, clip: Rect, dst: Rect, pas: u32) -> Result<(), Erreur> {
         let (width, height) = (self.width, self.height);
         let rect = geometrie::quad(dst, width, height);
         let (x, y) = (
@@ -2184,8 +2184,8 @@ impl<T: Transport> CarteVulkan<T> {
             u32::try_from(dst.y).map_err(|_| bounds("flou"))?,
         );
         let uv = geometrie::texels(x, y, dst.w, dst.h, width, height);
-        let rows = geometrie::push(rect, uv, geometrie::taps(x, dst.w, width));
-        let columns = geometrie::push(rect, uv, geometrie::taps(y, dst.h, height));
+        let rows = geometrie::push(rect, uv, geometrie::taps(x, dst.w, width, pas));
+        let columns = geometrie::push(rect, uv, geometrie::taps(y, dst.h, height, pas));
         let (screen, relay) = (self.screen, self.relay);
         let (screen_set, relay_set) = (self.screen_set, self.relay_set);
         let (framebuffer, relay_framebuffer) = (self.framebuffer, self.relay_framebuffer);
@@ -2688,9 +2688,9 @@ impl<T: Transport> Carte for CarteVulkan<T> {
                     ),
                 )
             }
-            Tirage::Flou { dst } => {
+            Tirage::Flou { dst, pas } => {
                 self.inside(&dst)?;
-                return self.blur(clip, dst).map_err(|e| self.device_error(e));
+                return self.blur(clip, dst, pas).map_err(|e| self.device_error(e));
             }
         };
         self.quad(encre, set, &block)

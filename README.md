@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.11.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+**État : 0.12.0** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
 la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
@@ -25,7 +25,7 @@ porte sur la cadence : le
 planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
 rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
 image sur la carte (section « Cadence »). Le précédent a apporté le premier
-effet : le **verre dépoli** (l'**ombre portée** l'a rejoint à la 0.11.0), un flou gaussien séparable en deux passes de ce qu'une
+effet : le **verre dépoli** (l'**ombre portée** l'a rejoint à la 0.11.0), un flou gaussien séparable de ce qu'une
 couche a derrière elle, avec sa référence logicielle en entiers ; sur la
 carte de la machine, transparences et flous compris, l'écran relu reste
 **identique au pixel** à la référence (tolérance 0, voir « Le banc »).
@@ -179,7 +179,7 @@ Vulkan, pas le SPIR-V.
 | `fragment-aplat` | fragments | `Aplat` : la couleur du bloc de constantes poussées |
 | `sommet-quad` | sommets | un quadrilatère en bande : rectangle et rectangle de texture pris du bloc |
 | `fragment-couche` | fragments | `Couche` : la texture (prémultipliée) fois l'opacité |
-| `fragment-flou-lignes` | fragments | première passe du flou : neuf échantillons le long de la ligne, bornés au rectangle, somme pondérée arrondie sur 8 bits |
+| `fragment-flou-lignes` | fragments | première passe d'un tour du flou : neuf échantillons le long de la ligne, écartés du pas donné, bornés au rectangle, somme pondérée arrondie sur 8 bits |
 | `fragment-flou-colonnes` | fragments | seconde passe du flou : la même chose le long de la colonne |
 | `fragment-ombre` | fragments | `Ombre` : du noir dont l'alpha vient de la distance aux bords du rectangle porteur, sans texture |
 
@@ -396,14 +396,18 @@ visible** est remplacé par son flou. C'est le tirage `Flou` du trait
 - noyau gaussien de neuf points, poids `1 8 28 56 69 56 28 8 1` sur 255
   (`opale_rendu::FLOU`) ; leur somme est 255, donc une couleur unie reste
   exactement elle-même ;
-- deux passes : le long des lignes, puis le long des colonnes du résultat ;
+- **trois tours** (0.12.0 ; un seul avant), les neuf points écartés de 1, 2
+  puis 4 pixels (`opale_rendu::PAS_DU_FLOU`) : les variances s'ajoutent
+  (2 + 8 + 32), l'écart type est de 6,5 pixels ;
+- deux passes par tour : le long des lignes, puis le long des colonnes du
+  résultat ;
 - chaque passe arrondit au plus proche sur 8 bits : `(somme + 127) / 255` ;
 - rien n'est lu hors du rectangle : ses bords sont prolongés. Un verre ne
   laisse donc rien voir de ce qui l'entoure, et son image ne dépend que de
   ce qu'il recouvre.
 
 Une couche d'opacité 0 ne floute rien ; une couche du système refuse le
-matériau. Le rayon est fixe (quatre pixels de part et d'autre) : pas de
+matériau. Le rayon est fixe (28 pixels au plus de part et d'autre) : pas de
 flou réglable, pas de flou à échelle réduite.
 
 **Zones abîmées et verre.** Un flou lit autour de chaque pixel : une zone
@@ -712,9 +716,10 @@ commande hors de l'anneau. Trois essais :
 26.3.2, carte Intel intégrée « Intel(R) Graphics (ARL) », pilote `i915`,
 virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
 
-- **à la 0.11.0 (2026-12-25), la campagne joue aussi des ombres** : 300
-  scènes, 7 234 pas sans rien à rendre, 11 454 tirages translucides, 30 561
-  tirages d'ombre et 4 238 flous, écart 0 ;
+- **depuis la 0.11.0, la campagne joue aussi des ombres** : 300 scènes,
+  7 234 pas sans rien à rendre, 11 454 tirages translucides, 30 561 tirages
+  d'ombre et 4 238 flous, écart 0 ; rejouée à la 0.12.0 avec les flous de
+  trois tours : 898 500 commandes Venus en 82 s, écart 0 ;
 - **composition identique au pixel, tolérance 0, transparences et flous
   compris** (0.6.0) : 300 scènes de 60 pas (dont 9 419 pas sans rien à
   rendre, qui ne coûtent aucune commande), 41 747 700 pixels relus, plus
@@ -783,6 +788,29 @@ la cause : le constat tient, et les demandes aussi.
 
 ### Cadence : la durée d'une image
 
+**Mesure au calme (0.12.0, 2026-12-25)** : charge moyenne 0,8 à 0,9 sur une
+minute, trois tours ; médianes des trois tours, carte « Intel(R) Graphics
+(ARL) », 1280 × 800, 200 images par régime :
+
+| Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile |
+|---|---|---|---|---|
+| le pointeur bouge | 399 | 27 | 2,05 ms | 2,44 – 2,47 ms |
+| une fenêtre redessine 64 × 64 | 4 096 | 39 | 4,23 – 4,26 ms | 5,01 – 5,08 ms |
+| tout l'écran abîmé (verre de la barre compris) | 1 024 000 | 74 | 2,84 – 2,87 ms | 3,06 – 3,12 ms |
+| une fenêtre de 480 × 360 se déplace | 176 781 | 27 | 2,65 – 2,66 ms | 2,85 – 2,93 ms |
+| la même, avec son ombre | 235 277 | 37 | 2,77 – 2,79 ms | 2,95 – 2,96 ms |
+| la même, en verre dépoli | 176 781 | 70 | 2,86 – 2,89 ms | 3,03 – 3,07 ms |
+
+L'**ombre** ajoute donc environ 0,12 ms et le **verre** environ 0,22 ms à
+l'image de la fenêtre qui se déplace, vus du client. Ce n'est pas le temps
+de calcul de la carte seule : la barrière est relue toutes les 1,5 ms et le
+transport domine. Mémoire de carte : aucune de plus pour l'ombre ; le verre
+se sert du relais que la carte ouvre de toute façon (une image de la taille
+de l'écran, 4 000 Kio en 1280 × 800). Le bureau d'essai tient 31 696 Kio en
+tout, avant comme après les effets. Rien de cela ne vaut pour Silex.
+
+Mesures précédentes, sur une machine chargée :
+
 `opale-banc cadence` joue un bureau de 1280 × 800 (fond, une fenêtre
 opaque, une fenêtre translucide, une barre en verre dépoli, un pointeur)
 dans trois régimes de 200 images, chacune chronométrée de la modification
@@ -817,7 +845,7 @@ tour à l'autre dépasse celle d'une version à l'autre. Les 2,68 ms de la
 dit pas** : elle devait être prise à charge basse (moins de 3) ; après 45
 minutes d'attente la charge n'était descendue qu'à 6,2 (d'autres travaux
 occupaient la machine, hors de ma main), et la comparaison a été jouée à
-cette charge. Une mesure au calme reste à faire. **Charge de la machine
+cette charge. La mesure au calme est celle de la 0.12.0, plus haut. **Charge de la machine
 pendant la mesure** : charge moyenne 6,2 à 6,6 (1 min), 7,4 (5 min), 8,3 (15 min)
 sur une machine de travail occupée par d'autres tâches ; le banc lui-même
 était borné à trois cœurs. Ces durées sont donc

@@ -208,12 +208,13 @@ fn shadow(rng: &mut Rng) -> Option<Shadow> {
 }
 
 /// Le verre dépoli, écrit à part : ce que l'image porte dans la partie
-/// visible du rectangle (bords compris, donnés par l'appelant) est flouté en deux passes de neuf points (le long
+/// visible du rectangle (bords compris, donnés par l'appelant) est flouté en trois tours, points écartés de 1, 2 puis 4 pixels, de deux passes de neuf points (le long
 /// des lignes, puis des colonnes), chacune arrondie au plus proche ; les
 /// voisins hors du rectangle visible sont ceux de son bord.
 fn frost(out: &mut [u32], screen: Rect, (left, top, right, bottom): (i64, i64, i64, i64)) {
     const WEIGHTS: [u32; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
-    for rows in [true, false] {
+    let rounds = [1, 2, 4].map(|spread| [(spread, true), (spread, false)]);
+    for (spread, rows) in rounds.into_iter().flatten() {
         let before = out.to_vec();
         for y in top..=bottom {
             for x in left..=right {
@@ -222,9 +223,9 @@ fn frost(out: &mut [u32], screen: Rect, (left, top, right, bottom): (i64, i64, i
                     let mut sum = 0u32;
                     for (k, weight) in (-4i64..).zip(WEIGHTS) {
                         let (sx, sy) = if rows {
-                            ((x + k).clamp(left, right), y)
+                            ((x + k * spread).clamp(left, right), y)
                         } else {
-                            (x, (y + k).clamp(top, bottom))
+                            (x, (y + k * spread).clamp(top, bottom))
                         };
                         sum += weight
                             * (before[(sy * i64::from(screen.w) + sx) as usize] >> shift & 0xFF);

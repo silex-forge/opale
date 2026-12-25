@@ -85,6 +85,12 @@ pub const MAX_DRAWS: usize = 6 * opale_scene::MAX_LAYERS;
 /// séparable : une passe le long des lignes, une le long des colonnes.
 pub const FLOU: [u8; 9] = [1, 8, 28, 56, 69, 56, 28, 8, 1];
 
+/// Les tours du flou d'un verre : l'écart, en pixels, entre deux des neuf
+/// points de chaque tour. Le noyau d'un tour a pour variance `2 × pas²` et
+/// les variances s'ajoutent : trois tours valent une gaussienne d'écart type
+/// `√42`, 6,5 pixels, pour six passes de neuf lectures.
+pub const PAS_DU_FLOU: [u32; 3] = [1, 2, 4];
+
 /// Un tirage : la liste est fermée, une carte n'a rien d'autre à savoir
 /// rendre à ce jalon. Les couleurs sont prémultipliées, le mélange est
 /// « source par-dessus » (`ONE`, `ONE_MINUS_SRC_ALPHA`).
@@ -124,6 +130,8 @@ pub enum Tirage {
     Flou {
         /// Le rectangle flouté, dans la passe.
         dst: Rect,
+        /// L'écart entre deux des neuf points, en pixels.
+        pas: u32,
     },
     /// `Ombre` : du noir, mélangé, dont l'alpha est `force × x × y`, où `x`
     /// et `y` valent [`degrade`] le long de chaque axe du rectangle porteur
@@ -298,12 +306,12 @@ fn play(carte: &mut impl Carte, frame: &Frame) -> Result<Stats, RenduError> {
     for pass in &frame.passes {
         carte.begin(pass.clip, pass.clear | 0xFF00_0000)?;
         for draw in &pass.draws {
-            let (under, tirage) = plan(carte, draw);
-            for tirage in [under, tirage].into_iter().flatten() {
-                carte.draw(&tirage)?;
+            let tirages = plan(carte, draw);
+            for tirage in tirages.iter().flatten() {
+                carte.draw(tirage)?;
                 stats.draws = stats.draws.saturating_add(1);
             }
-            if tirage.is_none() {
+            if let [.., None] = tirages {
                 stats.skipped = stats.skipped.saturating_add(1);
             }
         }
@@ -330,10 +338,10 @@ const SYSTEM_VOID: u32 = 0xFF00_0000;
 /// sa surface ne couvre pas tout son rectangle (surface plus petite, ou que
 /// la carte n'a pas), un noir opaque est tiré d'abord ; et ses pixels sont
 /// tirés sans mélange.
-fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
+fn plan(carte: &impl Carte, draw: &Draw) -> [Option<Tirage>; 3] {
     let dst = draw.dst;
     match draw.source {
-        Source::Blur => (None, Some(Tirage::Flou { dst })),
+        Source::Blur => PAS_DU_FLOU.map(|pas| Some(Tirage::Flou { dst, pas })),
         Source::Shadow {
             caster,
             reach,
@@ -352,9 +360,10 @@ fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
                 portee: reach,
                 force: strength,
             });
-            (None, tirage)
+            [None, None, tirage]
         }
-        Source::Fill(color) => (
+        Source::Fill(color) => [
+            None,
             None,
             Some(Tirage::Aplat {
                 dst,
@@ -364,7 +373,7 @@ fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
                     color
                 },
             }),
-        ),
+        ],
         Source::Surface { id, x, y, opacity } => {
             let covered = carte.surface(id).and_then(|(width, height)| {
                 let w = dst.w.min(width.checked_sub(x)?);
@@ -384,7 +393,7 @@ fn plan(carte: &impl Carte, draw: &Draw) -> (Option<Tirage>, Option<Tirage>) {
                 dst,
                 color: SYSTEM_VOID,
             });
-            (under, tirage)
+            [None, under, tirage]
         }
     }
 }
@@ -586,6 +595,7 @@ impl FausseCarte {
         &mut self,
         (left, top): (u32, u32),
         (w, h): (u32, u32),
+        pas: u32,
         along_rows: bool,
     ) -> Result<(), CarteError> {
         let before = self.pixels.clone();
@@ -596,9 +606,12 @@ impl FausseCarte {
             let along = if along_rows { col } else { row };
             let mut sums = [0u32; 4];
             for (shift, weight) in (0u32..).zip(FLOU) {
-                // Le voisin de rang `along + shift − 4`, ramené dans le
-                // rectangle.
-                let neighbour = along.saturating_add(shift).saturating_sub(4).min(last);
+                // Le voisin de rang `along + (shift − 4) × pas`, ramené dans
+                // le rectangle.
+                let neighbour = along
+                    .saturating_add(shift.saturating_mul(pas))
+                    .saturating_sub(pas.saturating_mul(4))
+                    .min(last);
                 let (x, y) = if along_rows {
                     (left.checked_add(neighbour)?, top.checked_add(row)?)
                 } else {
@@ -786,10 +799,10 @@ impl Carte for FausseCarte {
                     Some(alpha << 24)
                 })
             }
-            Tirage::Flou { dst } => {
+            Tirage::Flou { dst, pas } => {
                 let origin = self.inside(&dst)?;
-                self.blur(origin, (dst.w, dst.h), true)?;
-                self.blur(origin, (dst.w, dst.h), false)
+                self.blur(origin, (dst.w, dst.h), pas, true)?;
+                self.blur(origin, (dst.w, dst.h), pas, false)
             }
         }
     }

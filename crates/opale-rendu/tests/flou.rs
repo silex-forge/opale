@@ -13,7 +13,7 @@
     clippy::cast_sign_loss
 )]
 
-use opale_rendu::{Carte, CarteError, FLOU, FausseCarte, RenduError, Tirage, render};
+use opale_rendu::{Carte, CarteError, FLOU, FausseCarte, PAS_DU_FLOU, RenduError, Tirage, render};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 
 const SIDE: u32 = 32;
@@ -44,7 +44,7 @@ fn screen(pixel: impl Fn(u32, u32) -> u32) -> FausseCarte {
 
 /// Floute `dst` dans une passe qui est tout l'écran, sans rien y redessiner
 /// d'autre : la passe repart du fond, on y repose donc l'écran d'abord.
-fn blur(carte: &mut FausseCarte, dst: Rect) {
+fn blur(carte: &mut FausseCarte, dst: Rect, pas: u32) {
     let all = Rect::new(0, 0, SIDE, SIDE);
     carte.begin(all, 0).unwrap();
     carte
@@ -57,14 +57,14 @@ fn blur(carte: &mut FausseCarte, dst: Rect) {
             opaque: false,
         })
         .unwrap();
-    carte.draw(&Tirage::Flou { dst }).unwrap();
+    carte.draw(&Tirage::Flou { dst, pas }).unwrap();
     carte.end().unwrap();
     carte.present().unwrap();
 }
 
 /// Le témoin, écrit à part : deux passes, chacune arrondie au plus proche,
 /// les bords du rectangle prolongés.
-fn witness(pixels: &[u32], dst: Rect) -> Vec<u32> {
+fn witness(pixels: &[u32], dst: Rect, pas: i32) -> Vec<u32> {
     let weights = [1u32, 8, 28, 56, 69, 56, 28, 8, 1];
     let (left, top) = (dst.x, dst.y);
     let (right, bottom) = (dst.x + dst.w as i32 - 1, dst.y + dst.h as i32 - 1);
@@ -74,7 +74,7 @@ fn witness(pixels: &[u32], dst: Rect) -> Vec<u32> {
             for x in left..=right {
                 let mut channels = [0u32; 4];
                 for (k, weight) in weights.iter().enumerate() {
-                    let shift = k as i32 - 4;
+                    let shift = (k as i32 - 4) * pas;
                     let (sx, sy) = if horizontal {
                         ((x + shift).clamp(left, right), y)
                     } else {
@@ -104,7 +104,7 @@ fn the_kernel_is_the_one_of_the_contract() {
 #[test]
 fn a_single_bright_pixel_spreads_as_the_kernel_says() {
     let mut carte = screen(|x, y| if (x, y) == (16, 16) { 0x00FF_FFFF } else { 0 });
-    blur(&mut carte, Rect::new(4, 4, 24, 24));
+    blur(&mut carte, Rect::new(4, 4, 24, 24), 1);
     let at = |x: u32, y: u32| carte.pixels()[(y * SIDE + x) as usize];
     // Première passe : le poids ; seconde : poids × poids / 255, arrondi.
     assert_eq!(at(16, 16), 0xFF13_1313, "69 × 69 / 255 = 18,67");
@@ -120,8 +120,8 @@ fn a_flat_colour_is_left_exactly_as_it_is() {
     for colour in [0x0000_0000, 0x00FF_FFFF, 0x0012_3456, 0x0001_FE80] {
         let mut carte = screen(|_, _| colour);
         let before = carte.pixels().to_vec();
-        blur(&mut carte, Rect::new(0, 0, SIDE, SIDE));
-        blur(&mut carte, Rect::new(3, 5, 7, 2));
+        blur(&mut carte, Rect::new(0, 0, SIDE, SIDE), 1);
+        blur(&mut carte, Rect::new(3, 5, 7, 2), 4);
         assert_eq!(carte.pixels(), before, "{colour:#x}");
     }
 }
@@ -137,7 +137,9 @@ fn the_blur_reads_nothing_outside_its_rectangle() {
             0x00FF_0000
         }
     });
-    blur(&mut carte, inside);
+    for pas in PAS_DU_FLOU {
+        blur(&mut carte, inside, pas);
+    }
     for y in 0..SIDE {
         for x in 0..SIDE {
             let dark = inside.contains(&Rect::new(x as i32, y as i32, 1, 1));
@@ -161,6 +163,7 @@ fn random_screens_blur_as_the_witness_says() {
         state
     };
     for round in 0..60 {
+        let pas = 1 + round % 5;
         let noise: Vec<u32> = (0..SIDE * SIDE).map(|_| next() as u32).collect();
         let mut carte = screen(|x, y| noise[(y * SIDE + x) as usize]);
         let (x, y) = ((next() % 28) as i32, (next() % 28) as i32);
@@ -170,8 +173,8 @@ fn random_screens_blur_as_the_witness_says() {
             1 + (next() % (32 - x as u64)) as u32,
             1 + (next() % (32 - y as u64)) as u32,
         );
-        let expected = witness(carte.pixels(), dst);
-        blur(&mut carte, dst);
+        let expected = witness(carte.pixels(), dst, pas);
+        blur(&mut carte, dst, pas as u32);
         assert_eq!(carte.pixels(), expected, "tour {round}, {dst:?}");
         assert!(
             carte.pixels().iter().all(|p| p >> 24 == 0xFF),
@@ -185,26 +188,30 @@ fn a_blur_out_of_its_moment_or_of_its_pass_is_refused() {
     let mut carte = screen(|_, _| 0);
     assert_eq!(
         carte.draw(&Tirage::Flou {
-            dst: Rect::new(0, 0, 4, 4)
+            dst: Rect::new(0, 0, 4, 4),
+            pas: 1,
         }),
         Err(CarteError::Sequence)
     );
     carte.begin(Rect::new(8, 8, 8, 8), 0).unwrap();
     assert_eq!(
         carte.draw(&Tirage::Flou {
-            dst: Rect::new(6, 8, 4, 4)
+            dst: Rect::new(6, 8, 4, 4),
+            pas: 1,
         }),
         Err(CarteError::Bounds)
     );
     assert_eq!(
         carte.draw(&Tirage::Flou {
-            dst: Rect::new(8, 8, 0, 4)
+            dst: Rect::new(8, 8, 0, 4),
+            pas: 1,
         }),
         Err(CarteError::Bounds)
     );
     carte
         .draw(&Tirage::Flou {
             dst: Rect::new(8, 8, 8, 8),
+            pas: 1,
         })
         .unwrap();
     carte.end().unwrap();
@@ -242,8 +249,12 @@ fn the_planner_plays_the_blur_of_a_glass_layer() {
     }
     let stats = render(&mut carte, &scene.frame()).unwrap();
     scene.done();
-    assert_eq!(stats.draws, 3);
-    let expected = witness(&stripes, glass);
+    // Les rayures, les trois tours du verre et son contenu.
+    assert_eq!(stats.draws, 5);
+    assert_eq!(PAS_DU_FLOU, [1, 2, 4]);
+    let expected = [1, 2, 4]
+        .iter()
+        .fold(stripes, |image, pas| witness(&image, glass, *pas));
     assert_eq!(carte.pixels(), expected);
     // Des rayures d'un pixel, floutées : du gris au milieu du verre, les
     // rayures intactes dehors.

@@ -1,5 +1,20 @@
 # Journal des versions d'Opale
 
+## 0.12.0 — 2026-12-25 · « Un verre vraiment dépoli »
+
+- **Flou plus large** : le verre dépoli (`Material::Blur`) floute en trois
+  tours au lieu d'un, les neuf points écartés de 1, 2 puis 4 pixels
+  (`opale_rendu::PAS_DU_FLOU`) ; l'écart type passe de 1,4 à 6,5 pixels, un
+  texte de fenêtre n'est plus lisible au travers. Les nuanceurs n'ont pas
+  changé : le pas est une constante poussée (`Tirage::Flou::pas`). Aucune
+  mémoire de carte de plus.
+- Quotas inchangés : 2 verres par client, 8 par image.
+- **Le bureau d'essai a son verre** : la fenêtre translucide floute ce
+  qu'elle recouvre.
+- Le banc de cadence déplace aussi une fenêtre en verre dépoli. Mesuré au
+  calme : 2,66 ms par image sans effet, 2,78 avec l'ombre, 2,88 avec le
+  verre (médianes, carte de l'hôte).
+
 ## 0.11.0 — 2026-12-25 · « Une ombre portée »
 
 - **Ombre portée** (`Layer::shadow`, `Scene::set_shadow`, tirage `Ombre`,

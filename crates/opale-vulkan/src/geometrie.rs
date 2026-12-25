@@ -41,11 +41,11 @@ pub fn texels(x: u32, y: u32, w: u32, h: u32, surface_w: u32, surface_h: u32) ->
 /// texel, puis les centres du premier et du dernier texel du rectangle,
 /// entre lesquels les échantillons sont bornés.
 #[must_use]
-pub fn taps(from: u32, length: u32, size: u32) -> [f32; 4] {
+pub fn taps(from: u32, length: u32, size: u32, step: u32) -> [f32; 4] {
     let size = small(size);
     let end = small(from.saturating_add(length));
     [
-        1.0 / size,
+        small(step) / size,
         (small(from) + 0.5) / size,
         (end - 0.5) / size,
         0.0,

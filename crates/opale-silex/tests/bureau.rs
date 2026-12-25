@@ -210,6 +210,18 @@ fn the_windows_and_the_prompt_darken_what_is_around_them() {
 }
 
 #[test]
+fn the_translucent_window_is_frosted() {
+    let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
+    let mut bureau = Bureau::new(&mut carte).unwrap();
+    for _ in 0..IMAGES {
+        bureau.draw(&mut carte).unwrap();
+        let glass = |l: &&opale_scene::Layer| l.material == opale_scene::Material::Blur;
+        let layers = bureau.scene().layers();
+        assert_eq!(layers.iter().filter(glass).count(), 1);
+    }
+}
+
+#[test]
 fn a_change_inside_a_window_redraws_that_zone_alone() {
     let mut carte = FausseCarte::new(SIZE.0, SIZE.1).unwrap();
     let mut bureau = Bureau::new(&mut carte).unwrap();

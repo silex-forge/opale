@@ -4,7 +4,8 @@
 //! La scène a ce qu'a un bureau, dans l'ordre de Jaspe : un fond, trois
 //! fenêtres de trois applications (deux opaques, une translucide, une qui
 //! sort de l'écran), puis le système devant tout : le panneau, et par
-//! moments une invite. Les fenêtres et l'invite portent une ombre. D'une image à l'autre : une fenêtre se déplace, une
+//! moments une invite. Les fenêtres et l'invite portent une ombre ; la
+//! fenêtre translucide est un verre dépoli. D'une image à l'autre : une fenêtre se déplace, une
 //! autre passe devant, une ligne change dans la troisième, l'invite
 //! paraît, une fenêtre pâlit et passe devant les autres, **sous**
 //! l'invite.
@@ -107,7 +108,7 @@ fn place(look: Look, screen: Rect, rank: u32) -> Rect {
         // Il dépasse à droite et en bas ; à la dernière image, il passe
         // sous l'invite.
         Look::Terminal if rank == 5 => (600, 520, 420, 600),
-        Look::Terminal => (690, 520, 420, 600),
+        Look::Terminal => (770, 520, 420, 600),
     };
     let at = |length, thousandths| i32::try_from(part(length, thousandths)).unwrap_or(0);
     Rect::new(
@@ -265,7 +266,11 @@ impl Bureau {
                 content: Content::Surface(surface),
                 opacity: 255,
                 system: id.is_system(),
-                material: Material::None,
+                material: if look == Look::Notes {
+                    Material::Blur
+                } else {
+                    Material::None
+                },
                 shadow: shadow(look),
             })
             .map_err(scene_error)

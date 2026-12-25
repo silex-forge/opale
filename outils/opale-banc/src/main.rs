@@ -189,7 +189,7 @@ fn composition(dir: &Path, scenes: u64) -> vtest::Result<bool> {
         total.compared, total.worst
     );
     println!(
-        "  dont {} tirages translucides, {} tirages d'ombre et {} flous en deux passes ({} pixels floutés), jugés à la même tolérance : 0",
+        "  dont {} tirages translucides, {} tirages d'ombre et {} flous de trois tours ({} pixels floutés), jugés à la même tolérance : 0",
         total.translucent, total.shadows, total.blurs, total.blurred
     );
     if !total.hardware {

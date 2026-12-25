@@ -151,6 +151,7 @@ fn life(host: &mut Docile) -> Result<(), String> {
         carte.draw(&couche).map_err(text)?;
         carte
             .draw(&Tirage::Flou {
+                pas: 1,
                 dst: Rect::new(4, 4, 16, 16),
             })
             .map_err(text)?;

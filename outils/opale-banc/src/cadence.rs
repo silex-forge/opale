@@ -1,8 +1,8 @@
 //! Le temps d'une image sur la carte de la machine : un bureau de
 //! 1280 × 800 (fond, deux fenêtres, une barre en verre dépoli, un pointeur),
-//! joué image par image dans cinq régimes — le pointeur bouge, une fenêtre
+//! joué image par image dans six régimes — le pointeur bouge, une fenêtre
 //! redessine un carré, tout l'écran est abîmé, une fenêtre se déplace sans
-//! ombre puis avec la sienne. Chaque image est chronométrée
+//! ombre, avec la sienne, puis en verre dépoli. Chaque image est chronométrée
 //! de la modification de la scène jusqu'à ce que la carte ait fini (barrière
 //! levée). La même suite est jouée sur la carte logicielle : l'écran final
 //! de chaque régime doit être le sien, au pixel.
@@ -81,15 +81,19 @@ pub enum Regime {
     /// La même, au même endroit, avec une ombre de la plus grande portée :
     /// l'écart au régime précédent est le coût de l'ombre.
     Ombre,
+    /// La même, sans ombre, en verre dépoli : l'écart au déplacement est le
+    /// coût d'un verre de 480 × 360.
+    Verre,
 }
 
 /// Les régimes, dans l'ordre joué.
-pub const REGIMES: [Regime; 5] = [
+pub const REGIMES: [Regime; 6] = [
     Regime::Pointeur,
     Regime::Fenetre,
     Regime::Tout,
     Regime::Deplacement,
     Regime::Ombre,
+    Regime::Verre,
 ];
 
 /// Le quantile `per_mille` (500 : la médiane) d'une suite triée, par rang
@@ -222,7 +226,7 @@ fn step(scene: &mut Scene, carte: &mut impl Carte, regime: Regime, rank: u32) ->
         Regime::Tout => scene
             .damage(lid(DESK), Rect::new(0, 0, WIDTH, HEIGHT))
             .map_err(refused),
-        Regime::Deplacement | Regime::Ombre => {
+        Regime::Deplacement | Regime::Ombre | Regime::Verre => {
             // Dans la moitié haute : la barre n'est jamais touchée.
             let (x, y) = (300 + (rank * 7) % 400, 60 + (rank * 3) % 200);
             let shadow = (regime == Regime::Ombre).then_some(Shadow {
@@ -230,9 +234,15 @@ fn step(scene: &mut Scene, carte: &mut impl Carte, regime: Regime, rank: u32) ->
                 reach: Reach::Long,
                 drop: 10,
             });
+            let material = if regime == Regime::Verre {
+                Material::Blur
+            } else {
+                Material::None
+            };
             let rect = Rect::new(x.cast_signed(), y.cast_signed(), 480, 360);
             scene
                 .set_shadow(lid(MOVING), shadow)
+                .and_then(|()| scene.set_material(lid(MOVING), material))
                 .and_then(|()| scene.set_rect(lid(MOVING), rect))
                 .map_err(refused)
         }
@@ -348,5 +358,7 @@ mod tests {
         // L'ombre déborde de 32 pixels de chaque côté.
         cost(Regime::Ombre, 0);
         assert_eq!(cost(Regime::Ombre, 1), 551 * 427);
+        cost(Regime::Verre, 0);
+        assert_eq!(cost(Regime::Verre, 1), 487 * 363);
     }
 }
