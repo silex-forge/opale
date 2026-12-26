@@ -39,7 +39,8 @@
 //! règle à son tour, une par demande : régler l'une ne rend pas les autres.
 //! Rendue, sa sortie est reprise au pilote graphique, qui refuse de la montrer
 //! jusqu'à l'image suivante qu'elle portera. Sans sortie libre,
-//! [`STATUS_BUSY`]. Une génération qui n'est pas dehors est refusée
+//! [`STATUS_BUSY`] : rien n'a changé, la même demande se refait ; une demande
+//! qui règle une image a toujours une sortie. Une génération qui n'est pas dehors est refusée
 //! ([`STATUS_BAD_REQUEST`]).
 //!
 //! La fermeture n'est dite bonne qu'une fois confirmée par le pilote

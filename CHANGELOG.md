@@ -1,5 +1,18 @@
 # Journal des versions d'Opale
 
+## 0.12.3 — 2026-12-26 · « Un refus ne prend rien »
+
+Sujet sensible (ce que l'écran montre, mémoire partagée). Suites de la
+relecture de la 0.12.2. Demande le pilote de Quartz de la même passe.
+
+- **Demande refusée faute de sortie** : elle ne change plus aucun état. Une
+  image va dans n'importe quelle sortie libre ; rendre la plus récente suffit,
+  même si l'autre est encore lue.
+- **Contexte de la carte rendu entre deux séances** : « au revoir » (`OP_BYE`)
+  ferme la session sans en rouvrir une vide.
+- **Attente au repos** : une heure au bout des nombres ne donne plus une
+  attente sans fin.
+
 ## 0.12.2 — 2026-12-26 · « Rien n'attend sans fin »
 
 Sujet sensible (ce que l'écran montre, mémoire partagée). Suites de la

@@ -1731,12 +1731,16 @@ fn an_output_still_being_read_is_never_written() {
         .len();
     assert_eq!(copies, 0, "sortie réécrite pendant qu'on la lit");
     assert_eq!(carte.output(), Some(0x102));
-    // Rendre la seconde ne libère pas la première, qui vient ensuite.
-    assert!(carte.release_output(0x102));
-    assert!(!carte.output_ready());
+    // La seconde rendue sert, même si la première vient avant elle.
     assert!(!carte.release_output(0x999), "inconnue");
-    assert!(carte.release_output(0x101));
+    assert!(!carte.output_ready());
+    assert!(carte.release_output(0x102));
     assert!(carte.output_ready());
+    show_unread(&mut carte, &mut scene);
+    assert_eq!(carte.output(), Some(0x102));
+    assert!(!carte.output_ready());
+    assert!(carte.release_output(0x101));
+    damage(&mut scene);
     show(&mut carte, &mut scene);
     assert_eq!(carte.output(), Some(0x101));
     carte.close().unwrap();

@@ -15,6 +15,8 @@
 pub const REGARD_NS: u64 = 1_000_000_000;
 /// Silence au-delà duquel la séance est fermée.
 pub const SILENCE_NS: u64 = 30_000_000_000;
+/// Sans séance, réveil au plus tard.
+pub const REPOS_NS: u64 = 60_000_000_000;
 /// Refus du noyau de suite, au plus.
 pub const REFUS: u8 = 8;
 
@@ -36,6 +38,13 @@ pub enum Tour {
     Attendre(u64),
     /// La fermer.
     Finir(Raison),
+}
+
+/// Sans séance, jusqu'à quand attendre une demande. Rien au bout des nombres :
+/// pour le noyau, ce serait une attente sans fin.
+#[must_use]
+pub fn repos(now: u64) -> Option<u64> {
+    now.checked_add(REPOS_NS).filter(|wake| *wake != u64::MAX)
 }
 
 /// La garde d'une séance.

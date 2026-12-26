@@ -9,7 +9,7 @@ use opale_silex::image::{
     self, STATUS_BAD_REQUEST, STATUS_BUSY, STATUS_OK, STATUS_PENDING, Seance,
 };
 use opale_silex::porteur::Porteur;
-use opale_silex::remises::Remises;
+use opale_silex::remises::{Refus, Remises};
 use opale_vulkan::CarteVulkan;
 use quartz_fb::RawRect;
 use quartz_rt::block::peer_gone;
@@ -182,11 +182,18 @@ fn play(porteur: &mut Porteur<&mut Gpu>, asked: &Demande) -> Fin {
         }
         match asks {
             Some(Seance::Draw(before)) => {
-                if let Some((generation, issue)) = before {
-                    let Some(resource) = remises.regler(generation, issue) else {
+                let freed = match remises.demander(before) {
+                    Ok(freed) => freed,
+                    Err(Refus::Inconnue) => {
                         answer(refused);
                         continue;
-                    };
+                    }
+                    Err(Refus::Occupee) => {
+                        answer([STATUS_BUSY, 0, 0, 0]);
+                        continue;
+                    }
+                };
+                if let Some(resource) = freed {
                     // Reprise au pilote d'abord : il ne la copie plus, et ne la
                     // montrera pas pendant qu'elle est réécrite.
                     if carte.transport().pilote().take(resource).is_none() {
@@ -195,10 +202,6 @@ fn play(porteur: &mut Porteur<&mut Gpu>, asked: &Demande) -> Fin {
                         return abandoned;
                     }
                     carte.release_output(resource);
-                }
-                if !remises.place() || !carte.output_ready() {
-                    answer([STATUS_BUSY, 0, 0, 0]);
-                    continue;
                 }
                 answer([STATUS_PENDING, 0, 0, 0]);
                 let Some(drawn) = draw(&mut carte, &mut bureau, &mut remises, asked.size) else {

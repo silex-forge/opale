@@ -25,6 +25,15 @@ pub enum Issue {
     Laissee,
 }
 
+/// Pourquoi une image de plus est refusée ; rien n'a changé.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refus {
+    /// L'image dont l'issue est dite n'est pas dehors.
+    Inconnue,
+    /// Toutes les sorties sont encore lues.
+    Occupee,
+}
+
 /// Une image à remettre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Remise {
@@ -74,6 +83,24 @@ impl Remises {
     #[must_use]
     pub fn place(&self) -> bool {
         self.out.iter().flatten().count() < self.outputs
+    }
+
+    /// Une image de plus est demandée, avec l'issue de l'une d'avant s'il y en
+    /// a une. Rend la sortie rendue, à réécrire. Une issue rend une sortie : la
+    /// demande qui en dit une a donc toujours où aller.
+    ///
+    /// # Errors
+    ///
+    /// [`Refus`] : la même demande peut être refaite, telle quelle.
+    pub fn demander(&mut self, before: Option<(u32, Issue)>) -> Result<Option<u32>, Refus> {
+        match before {
+            Some((generation, issue)) => self
+                .regler(generation, issue)
+                .map(Some)
+                .ok_or(Refus::Inconnue),
+            None if self.place() => Ok(None),
+            None => Err(Refus::Occupee),
+        }
     }
 
     /// L'image de cette génération a eu cette issue. Rend sa sortie, à

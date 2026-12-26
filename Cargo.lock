@@ -220,7 +220,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opale-banc"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "libc",
  "opale-essai",
@@ -235,7 +235,7 @@ dependencies = [
 
 [[package]]
 name = "opale-essai"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -243,18 +243,18 @@ dependencies = [
 
 [[package]]
 name = "opale-gen"
-version = "0.12.2"
+version = "0.12.3"
 
 [[package]]
 name = "opale-nuanceur"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "naga",
 ]
 
 [[package]]
 name = "opale-rendu"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "opale-essai",
  "opale-scene",
@@ -262,11 +262,11 @@ dependencies = [
 
 [[package]]
 name = "opale-scene"
-version = "0.12.2"
+version = "0.12.3"
 
 [[package]]
 name = "opale-silex"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -276,18 +276,18 @@ dependencies = [
 
 [[package]]
 name = "opale-venus"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "opale-vk",
 ]
 
 [[package]]
 name = "opale-vk"
-version = "0.12.2"
+version = "0.12.3"
 
 [[package]]
 name = "opale-vulkan"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "opale-nuanceur",
  "opale-rendu",

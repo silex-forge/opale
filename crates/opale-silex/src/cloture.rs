@@ -1,7 +1,8 @@
 //! Tenir une session du pilote graphique, et la rendre **à coup sûr**.
 //!
-//! Redire « bonjour » ferme l'ancienne session : le pilote retire de
-//! l'écran l'image qu'elle offrait et rend ses blobs à la carte. Seule sa
+//! « Au revoir » ferme la session : le pilote retire de l'écran l'image
+//! qu'elle offrait, rend ses blobs et son contexte à la carte, et n'en ouvre
+//! pas d'autre. Entre deux sessions, ce service ne tient donc rien. Seule sa
 //! réponse le prouve. Quoi qu'il arrive entre les deux ([`tenir`]), la
 //! fermeture est demandée, et son issue dite : incertaine, le service n'a
 //! plus qu'à mourir, son témoin de vie fera rendre tout le reste.
@@ -23,6 +24,8 @@ pub enum Bonjour {
 pub trait Sessions {
     /// Ouvre une session neuve, à la place de l'ancienne.
     fn bonjour(&mut self) -> Bonjour;
+    /// Ferme la session ; vrai si le pilote confirme que tout est rendu.
+    fn adieu(&mut self) -> bool;
 }
 
 /// Ce que vaut une session tenue.
@@ -43,8 +46,9 @@ pub fn tenir<P: Sessions, R>(pilote: &mut P, jouer: impl FnOnce(&mut P) -> R) ->
         refused => return Bilan::Refusee(refused),
     }
     let outcome = jouer(pilote);
-    match pilote.bonjour() {
-        Bonjour::Ouverte => Bilan::Rendue(outcome),
-        _ => Bilan::Incertaine(outcome),
+    if pilote.adieu() {
+        Bilan::Rendue(outcome)
+    } else {
+        Bilan::Incertaine(outcome)
     }
 }

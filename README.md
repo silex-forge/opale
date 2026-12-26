@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.12.2** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+**État : 0.12.3** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
 la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
@@ -1095,7 +1095,8 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   pas encore retirer une projection (demande OB-6), et relancer `opaled` n'y
   change rien. Épuisée, chaque séance est refusée (`STATUS_DEVICE`) jusqu'à la
   relance du pilote ; l'écran garde le chemin 2D.
-- **Une session est rendue à coup sûr** (`cloture::tenir`) : `STATUS_OK`
+- **Une session est rendue à coup sûr** (`cloture::tenir`) : « au revoir »
+  (`OP_BYE`) rend aussi le contexte, et n'en rouvre pas ; `STATUS_OK`
   n'est dit qu'une fois la fermeture confirmée par le pilote ; sans cette
   preuve le service meurt, et son témoin de vie fait rendre le reste.
 - **Tout est jugé** : taille exacte et droits de chaque poignée de blob,
@@ -1133,7 +1134,8 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   aucune attente n'est sans échéance.
 - **Une sortie lue n'est pas réécrite** (`remises`) : chaque image a une
   génération, et l'appelant dit avec `OP_DRAW` si l'une d'elles a été montrée
-  ou laissée ; cela ne rend qu'elle. Les zones d'une image partent de la
+  ou laissée ; cela ne rend qu'elle, et l'image suivante va dans n'importe
+  quelle sortie libre. Un refus faute de sortie ne change rien. Les zones d'une image partent de la
   dernière **montrée**. Une sortie est remise au pilote après chaque image, et
   reprise (`OP_BLOB_TAKE`) avant d'être réécrite : entre les deux, le pilote
   refuse de la montrer. Rien n'empêche un moteur qui triche d'écrire pendant la

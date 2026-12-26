@@ -11,16 +11,22 @@
 use opale_scene::Rect;
 use opale_silex::cloture::{Bilan, Bonjour, Sessions, tenir};
 use opale_silex::delai::{Delai, TOURS};
-use opale_silex::garde::{Garde, REFUS, REGARD_NS, Raison, SILENCE_NS, Tour};
+use opale_silex::garde::{Garde, REFUS, REGARD_NS, REPOS_NS, Raison, SILENCE_NS, Tour, repos};
 use opale_silex::projection::{Plages, projeter, retirer};
-use opale_silex::remises::{Issue, Remises};
+use opale_silex::remises::{Issue, Refus, Remises};
 
-struct Pilote(Vec<Bonjour>, usize);
+/// Ce qu'il répond à « bonjour », puis à « au revoir », et ce qu'il a entendu.
+struct Pilote(Bonjour, bool, Vec<&'static str>);
 
 impl Sessions for Pilote {
     fn bonjour(&mut self) -> Bonjour {
-        self.1 += 1;
-        self.0.remove(0)
+        self.2.push("bonjour");
+        self.0
+    }
+
+    fn adieu(&mut self) -> bool {
+        self.2.push("adieu");
+        self.1
     }
 }
 
@@ -28,28 +34,23 @@ const OUVERTE: Bonjour = Bonjour::Ouverte;
 
 #[test]
 fn a_session_is_given_back_only_if_the_driver_says_so() {
-    let mut pilote = Pilote(vec![OUVERTE, OUVERTE], 0);
+    let mut pilote = Pilote(OUVERTE, true, vec![]);
     // Quoi que donne la session, y compris un anneau refusé en route.
     assert_eq!(
         tenir(&mut pilote, |_| Err::<(), _>("anneau")),
         Bilan::Rendue(Err("anneau"))
     );
-    assert_eq!(pilote.1, 2);
-    for second in [Bonjour::Muette, Bonjour::Refusee(5), Bonjour::Absente] {
-        let mut pilote = Pilote(vec![OUVERTE, second], 0);
-        assert_eq!(
-            tenir(&mut pilote, |_| 7),
-            Bilan::Incertaine(7),
-            "{second:?}"
-        );
-    }
+    // Fermée pour de bon : aucune autre n'est ouverte derrière elle.
+    assert_eq!(pilote.2, ["bonjour", "adieu"]);
+    let mut pilote = Pilote(OUVERTE, false, vec![]);
+    assert_eq!(tenir(&mut pilote, |_| 7), Bilan::Incertaine(7));
     // Jamais ouverte : rien n'est joué, rien n'est à rendre.
     for first in [Bonjour::Muette, Bonjour::Refusee(5), Bonjour::Absente] {
-        let mut pilote = Pilote(vec![first], 0);
+        let mut pilote = Pilote(first, true, vec![]);
         let mut played = false;
         assert_eq!(tenir(&mut pilote, |_| played = true), Bilan::Refusee(first));
         assert!(!played);
-        assert_eq!(pilote.1, 1);
+        assert_eq!(pilote.2, ["bonjour"]);
     }
 }
 
@@ -286,6 +287,41 @@ fn what_an_image_left_aside_had_changed_is_said_again() {
     remises.regler(six.generation, Issue::Laissee).unwrap();
     let seven = remises.remettre(2, at(100)).unwrap();
     assert_eq!(seven.zone, Rect::new(0, 0, 110, 10));
+}
+
+/// Une demande refusée faute de sortie ne change rien ; une demande qui rend
+/// une sortie en a toujours une.
+#[test]
+fn a_busy_request_changes_nothing() {
+    let mut remises = Remises::new(2);
+    assert_eq!(remises.demander(None), Ok(None));
+    remises.remettre(1, at(0)).unwrap();
+    remises.remettre(2, at(20)).unwrap();
+    let before = remises.clone();
+    for _ in 0..3 {
+        assert_eq!(remises.demander(None), Err(Refus::Occupee));
+        assert_eq!(
+            remises.demander(Some((9, Issue::Montree))),
+            Err(Refus::Inconnue)
+        );
+        assert_eq!(remises, before);
+    }
+    // La première est encore lue : rendre la seconde suffit.
+    assert_eq!(remises.demander(Some((2, Issue::Laissee))), Ok(Some(2)));
+    assert!(remises.place());
+    // La demande refusée, réessayée, passe.
+    assert_eq!(remises.demander(None), Ok(None));
+}
+
+/// Au repos non plus, aucune attente sans fin.
+#[test]
+fn a_rest_always_has_an_end() {
+    assert_eq!(repos(5), Some(5 + REPOS_NS));
+    let last = u64::MAX - REPOS_NS;
+    assert_eq!(repos(last - 1), Some(u64::MAX - 1));
+    for now in [last, last + 1, u64::MAX] {
+        assert_eq!(repos(now), None, "{now}");
+    }
 }
 
 /// Au rebouclage, la génération 1 vient après la dernière : aucune n'est

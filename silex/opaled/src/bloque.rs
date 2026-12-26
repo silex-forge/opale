@@ -6,7 +6,7 @@ use opale_silex::porteur::Pilote;
 use opale_vulkan::{Transport, TransportError};
 use quartz_rt::{Line, Say, say};
 
-use crate::hour;
+use crate::now;
 
 /// Marque lue dans l'image de démarrage : cette construction n'est pas
 /// livrable.
@@ -91,9 +91,9 @@ pub fn block(pilote: &mut impl Pilote, (device, fence): Objects) {
         }
     }
     say(b"opaled: submitting a command the host waits on\n");
-    let started = hour();
+    let started = now().unwrap_or(0);
     let taken = pilote.submit(&command).is_some();
-    let submitted = hour();
+    let submitted = now().unwrap_or(0);
     let made = pilote.create(4096, 0).is_some();
     let state = |done| {
         if done {
@@ -110,7 +110,7 @@ pub fn block(pilote: &mut impl Pilote, (device, fence): Objects) {
         .text(b" ms, next blob ")
         .text(state(made))
         .text(b" after ")
-        .decimal(hour().saturating_sub(submitted) / 1_000_000)
+        .decimal(now().unwrap_or(0).saturating_sub(submitted) / 1_000_000)
         .text(b" ms\n")
         .say();
 }

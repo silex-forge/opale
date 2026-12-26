@@ -7,7 +7,7 @@
 //! carte copie elle-même dans la sortie suivante les zones qui ont changé
 //! depuis que cette sortie a servi : aucun pixel ne passe par le processeur.
 //!
-//! Les sorties tournent, et chacune est **remise** à qui montre l'image dès
+//! Les sorties tournent (une sortie encore lue passe son tour), et chacune est **remise** à qui montre l'image dès
 //! qu'elle est remplie : elle ne se réécrit pas avant d'avoir été rendue
 //! ([`CarteVulkan::release_output`]), sans quoi l'écran pourrait montrer une
 //! image à moitié copiée. Une image qui n'aurait pas de sortie où aller est
@@ -134,12 +134,15 @@ impl<T: Transport> CarteVulkan<T> {
         Some(output.resource)
     }
 
-    /// Le rang de la sortie de la prochaine image.
+    /// Le rang de la sortie de la prochaine image : la première libre après la
+    /// dernière remplie, quel que soit l'ordre où elles sont rendues.
     fn next_output(&self) -> usize {
-        self.current.map_or(0, |current| {
-            let next = current.saturating_add(1);
-            if next < self.outputs.len() { next } else { 0 }
-        })
+        let first = self.current.map_or(0, |current| current.saturating_add(1));
+        let free = |rank: &usize| self.outputs.get(*rank).is_some_and(|output| !output.lent);
+        (first..self.outputs.len())
+            .chain(0..first)
+            .find(free)
+            .unwrap_or(0)
     }
 
     /// La prochaine image a-t-elle une sortie où aller ? Vrai aussi pour une

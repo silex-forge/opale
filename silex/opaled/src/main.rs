@@ -40,7 +40,7 @@ use basalte_sys::{
 use opale_silex::cloture::tenir;
 use opale_silex::cloture::{Bilan, Bonjour, Sessions};
 use opale_silex::delai::Delai;
-use opale_silex::garde::REFUS;
+use opale_silex::garde::{REFUS, repos};
 use opale_silex::image::{self, Seance};
 use opale_silex::porteur::{Pilote, Porteur, Reglages};
 use opale_silex::premiere;
@@ -49,7 +49,7 @@ use opale_vulkan::CarteVulkan;
 use partage::Partage;
 use quartz_rt::{Buffer, Line, Say, rights, say};
 use quartz_wire::accel::{
-    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_BLOB_TAKE, OP_HELLO, OP_RESULT,
+    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_BLOB_TAKE, OP_BYE, OP_HELLO, OP_RESULT,
     OP_SUBMIT, STATUS_BUSY, STATUS_NONE, STATUS_OK, STATUS_PENDING, STATUS_WINDOW,
 };
 use quartz_wire::{Call, Words};
@@ -70,20 +70,18 @@ const RESULT_NS: u64 = 5_000_000_000;
 const STAGING: usize = 8 << 20;
 const BUDGET: u64 = 64 << 20;
 
-/// Au repos, réveil au plus tard : aucune attente n'est sans échéance.
-const REST_NS: u64 = 60_000_000_000;
-
 /// L'heure, si le noyau la donne.
 fn now() -> Option<u64> {
     clock_now(0).ok()
 }
 
-/// L'heure, redemandée si le noyau la refuse. Sans elle, plus aucun délai ne
-/// tient : le service finit, pour être relancé.
-fn hour() -> u64 {
+/// Jusqu'à quand attendre au repos. L'heure est redemandée si le noyau la
+/// refuse ; sans elle, plus aucun délai ne tient : le service finit, pour être
+/// relancé.
+fn rest() -> u64 {
     for _ in 0..REFUS {
-        if let Some(now) = now() {
-            return now;
+        if let Some(wake) = now().and_then(repos) {
+            return wake;
         }
         settle();
     }
@@ -212,6 +210,10 @@ impl Sessions for Gpu {
             Some(([state, ..], _)) => Bonjour::Refusee(state),
             None => Bonjour::Muette,
         }
+    }
+
+    fn adieu(&mut self) -> bool {
+        self.told([OP_BYE, 0, 0, 0]).is_some()
     }
 }
 
@@ -441,7 +443,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
     let mut outcome: Option<(u64, Words)> = None;
     let mut refused = 0_u8;
     loop {
-        let deadline = hour().saturating_add(REST_NS);
+        let deadline = rest();
         gpu.buffer.accept(1);
         let message = match receive(ENDPOINT, deadline) {
             Ok(message) => message,

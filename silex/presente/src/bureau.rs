@@ -116,6 +116,26 @@ fn again(buffer: &mut Buffer, screen: RawRect) {
     let _ = quartz_rt::pause(HOLD_NS);
 }
 
+/// Les deux sorties dehors : une demande de plus est refusée sans rien
+/// changer, et rendre la plus récente suffit, l'autre étant encore lue.
+fn unordered(desk: &mut Desk<'_>) {
+    let kept = desk.before.take();
+    let (newest, ..) = desk.draw();
+    let last = desk.before.take();
+    for _ in 0..2 {
+        let more = [image::OP_DRAW, 0, 0, 0];
+        if ask(desk.buffer, more, None, CALL_NS) != Some([image::STATUS_BUSY, 0, 0, 0]) {
+            fail(b"third output given");
+        }
+    }
+    desk.before = last;
+    let (again, ..) = desk.draw();
+    if again != newest || kept.is_none() {
+        fail(b"output given back not used again");
+    }
+    say(b"presente: newest output given back first, used again\n");
+}
+
 pub fn play(buffer: &mut Buffer, screen: RawRect) {
     let _ = quartz_rt::pause(HOLD_NS);
     // Le témoin de vie de ce processus : une page qu'il paie.
@@ -134,11 +154,12 @@ pub fn play(buffer: &mut Buffer, screen: RawRect) {
     // La première, rendue sans être montrée, est reprise par le moteur : le
     // pilote refuse de la montrer.
     match gpu::show_blob(&mut link(desk.buffer), left, &[]) {
-        Err(gpu::Error::Refused(gpu::STATUS_NO_BLOB)) => {
+        Err(gpu::Error::Refused(gpu::STATUS_BLOB_TAKEN)) => {
             say(b"presente: output taken back is refused\n");
         }
         _ => fail(b"output taken back still shown"),
     }
+    unordered(&mut desk);
     // Un bureau immobile garde sa séance.
     if ask(desk.buffer, [image::OP_KEEP, 0, 0, 0], None, CALL_NS)
         != Some([image::STATUS_OK, 0, 0, 0])
