@@ -116,6 +116,24 @@ fn has_result(kind: i32) -> bool {
     )
 }
 
+/// Les commandes d'un appel : une, ou l'un des deux groupes de la carte.
+fn group(command: &[u8]) -> Vec<&[u8]> {
+    const RESET: usize = 36;
+    const STATUS: usize = 24;
+    let kind = |bytes: &[u8]| word(bytes, 0).cast_signed();
+    let cut = if kind(command) == VK_COMMAND_TYPE_vkResetFences_EXT && command.len() > RESET {
+        RESET
+    } else if kind(command) == VK_COMMAND_TYPE_vkQueueSubmit_EXT
+        && kind(&command[command.len() - STATUS..]) == VK_COMMAND_TYPE_vkGetFenceStatus_EXT
+    {
+        command.len() - STATUS
+    } else {
+        return vec![command];
+    };
+    let (first, second) = command.split_at(cut);
+    vec![first, second]
+}
+
 /// L'hôte docile.
 #[derive(Clone)]
 pub struct Docile {
@@ -127,6 +145,10 @@ pub struct Docile {
     pub fail_at: Option<u32>,
     /// La façon de faire défaut.
     pub panne: Panne,
+    /// Ce que répond la commande à résultat qui suit celle refusée.
+    pub then: Option<i32>,
+    /// Rang du journal à chaque barrière vue levée.
+    pub raised: Vec<usize>,
     /// Pannes survenues, et commandes reçues après un délai dépassé.
     pub failed: u32,
     /// Appels reçus du transport (commandes et projections).
@@ -172,6 +194,13 @@ pub struct Docile {
     copied: bool,
     /// Vues lues par le travail enregistré ou soumis, non encore fini.
     in_use: Vec<u64>,
+    /// Le travail soumis n'est pas encore vu fini, l'heure de sa soumission,
+    /// et ce qu'il prend à la carte (microsecondes).
+    pub running: bool,
+    submitted: u64,
+    pub work: u64,
+    /// Allers-retours : appels à réponse, quel que soit ce qu'ils groupent.
+    pub trips: u32,
     /// Le transport échoue à tous les appels.
     pub down: bool,
     /// Ce que l'hôte annonce pour la mémoire d'une image.
@@ -208,6 +237,8 @@ impl Docile {
             next: 100,
             fail_at: None,
             panne: Panne::Avant,
+            then: None,
+            raised: Vec::new(),
             failed: 0,
             calls: 0,
             refused: Vec::new(),
@@ -232,6 +263,10 @@ impl Docile {
             written: Vec::new(),
             copied: false,
             in_use: Vec::new(),
+            running: false,
+            submitted: 0,
+            work: 0,
+            trips: 0,
             down: false,
             image_bytes: 4096,
             max_side: 16384,
@@ -320,6 +355,9 @@ impl Docile {
                 }
                 Panne::Vk(error) if has_result(kind) && reply.is_some() => {
                     self.fail_at = None;
+                    if let Some(next) = self.then.take() {
+                        (self.panne, self.fail_at) = (Panne::Vk(next), Some(0));
+                    }
                     self.failed += 1;
                     // La réponse d'un hôte qui aurait réussi, sur une copie
                     // de son état : la commande n'est pas exécutée.
@@ -500,7 +538,13 @@ impl Docile {
             | VK_COMMAND_TYPE_vkCreateShaderModule_EXT
             | VK_COMMAND_TYPE_vkCreateBuffer_EXT
             | VK_COMMAND_TYPE_vkCreateCommandPool_EXT
-            | VK_COMMAND_TYPE_vkCreateFence_EXT => created(),
+            | VK_COMMAND_TYPE_vkCreateFence_EXT => {
+                if kind == VK_COMMAND_TYPE_vkCreateFence_EXT {
+                    // Neuve, donc baissée : celle d'une autre carte.
+                    self.signaled = false;
+                }
+                created()
+            }
             VK_COMMAND_TYPE_vkBindImageMemory_EXT | VK_COMMAND_TYPE_vkBindBufferMemory_EXT => {
                 result(0)
             }
@@ -510,7 +554,7 @@ impl Docile {
                     "vkBeginCommandBuffer pendant un enregistrement"
                 );
                 assert!(
-                    !self.signaled,
+                    !self.running,
                     "vkBeginCommandBuffer avant la fin du travail soumis"
                 );
                 self.recording = true;
@@ -714,18 +758,24 @@ impl Docile {
                 );
                 self.executable = false;
                 self.signaled = true;
+                self.running = true;
+                self.submitted = self.clock;
                 result(0)
             }
             VK_COMMAND_TYPE_vkGetFenceStatus_EXT => {
-                if self.signaled && !self.stuck {
+                let done = self.clock >= self.submitted + self.work;
+                if self.signaled && !self.stuck && done {
                     // Le travail soumis est fini : plus rien n'est en usage.
                     self.in_use.clear();
+                    self.running = false;
+                    self.raised.push(self.log.len());
                     result(VK_SUCCESS)
                 } else {
                     result(VK_NOT_READY)
                 }
             }
             VK_COMMAND_TYPE_vkResetFences_EXT => {
+                assert!(!self.running, "vkResetFences pendant le travail soumis");
                 self.signaled = false;
                 result(0)
             }
@@ -745,7 +795,24 @@ impl Transport for Docile {
         self.exchange(command, None)
     }
     fn call(&mut self, command: &[u8], reply: &mut [u8]) -> Result<(), TransportError> {
-        self.exchange(command, Some(reply))
+        self.trips += 1;
+        let (late, after) = (self.timed_out, self.after_timeout);
+        let mut at = 0;
+        // Un groupe : chaque commande a son rang et sa réponse, à la suite ;
+        // l'échange ne coûte qu'une fois.
+        for part in group(command) {
+            if at > 0 {
+                self.clock -= self.tick;
+            }
+            let done = self.exchange(part, Some(&mut reply[at..]));
+            // Déjà envoyée quand la précédente a fait défaut.
+            if !late {
+                self.after_timeout = after;
+            }
+            done?;
+            at += 8;
+        }
+        Ok(())
     }
     fn map(&mut self, _: u64, size: u64) -> Result<Memory, TransportError> {
         self.clock += self.tick;

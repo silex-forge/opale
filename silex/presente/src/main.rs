@@ -18,6 +18,8 @@ extern crate alloc;
 
 #[cfg(feature = "essai-bureau")]
 mod bureau;
+#[cfg(feature = "essai-mesure")]
+mod mesure;
 
 use basalte_sys::heap::{ProcessHeap, heap_words};
 use basalte_sys::{
@@ -130,6 +132,8 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
     };
     let (width, height) = (scanout.width, scanout.height);
     let _ = offer;
+    #[cfg(feature = "essai-mesure")]
+    mesure::play(&mut buffer, width, height);
     let bytes = image::bytes(width, height);
     let pages = bytes.div_ceil(PAGE);
     let access = ACCESS_READ | ACCESS_WRITE;

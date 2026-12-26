@@ -22,6 +22,8 @@ pub const ROUNDS: u32 = 3;
 /// Numéros de `vkCreateFence` et `vkWaitForFences` dans le protocole Venus.
 const CREATE_FENCE: [u8; 4] = 35_u32.to_le_bytes();
 const WAIT_FOR_FENCES: u32 = 39;
+/// `vkResetFences`.
+const RESET_FENCES: u32 = 37;
 
 /// Le périphérique et la barrière de la carte : tels qu'ils sont écrits
 /// dans la commande.
@@ -93,6 +95,28 @@ pub fn block(pilote: &mut impl Pilote, (device, fence): Objects) {
             slot.copy_from_slice(bytes);
         }
     }
+    // La carte laisse sa barrière levée une fois son travail fini : sans la
+    // remettre, l'attente rendrait la main aussitôt.
+    let mut reset = [0_u8; 36];
+    let fields: [(usize, &[u8]); 5] = [
+        (0, &RESET_FENCES.to_le_bytes()),
+        (8, &device),
+        (16, &1_u32.to_le_bytes()),
+        (20, &1_u64.to_le_bytes()),
+        (28, &fence),
+    ];
+    for (at, bytes) in fields {
+        if let Some(slot) = reset.get_mut(at..at.saturating_add(bytes.len())) {
+            slot.copy_from_slice(bytes);
+        }
+    }
+    // Dit au banc, qui l'exige du premier tour : barrière levée, l'attente ne
+    // retiendrait rien. Refusé aux suivants, la session étant condamnée.
+    say(if pilote.submit(&reset).is_some() {
+        b"opaled: fence reset accepted\n"
+    } else {
+        b"opaled: fence reset refused\n"
+    });
     say(b"opaled: submitting a command the host waits on\n");
     let started = now().unwrap_or(0);
     let taken = pilote.submit(&command).is_some();

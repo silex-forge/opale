@@ -4,36 +4,36 @@ version = 4
 
 [[package]]
 name = "basalte-abi"
-version = "0.38.1"
+version = "0.39.0"
 
 [[package]]
 name = "basalte-acpi"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-arch"
-version = "0.38.1"
+version = "0.39.0"
 
 [[package]]
 name = "basalte-heap"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "basalte-arch",
 ]
 
 [[package]]
 name = "basalte-manifest"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "basalte-sys"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "basalte-abi",
  "basalte-heap",
@@ -42,14 +42,14 @@ dependencies = [
 
 [[package]]
 name = "basalte-uspace"
-version = "0.38.1"
+version = "0.39.0"
 dependencies = [
  "basalte-abi",
 ]
 
 [[package]]
 name = "opale-memoire"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -61,14 +61,15 @@ dependencies = [
 
 [[package]]
 name = "opale-nuanceur"
-version = "0.13.2"
+version = "0.13.3"
 
 [[package]]
 name = "opale-presente"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "basalte-sys",
  "opale-rendu",
+ "opale-scene",
  "opale-silex",
  "quartz-fb",
  "quartz-rt",
@@ -77,18 +78,18 @@ dependencies = [
 
 [[package]]
 name = "opale-rendu"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "opale-scene",
 ]
 
 [[package]]
 name = "opale-scene"
-version = "0.13.2"
+version = "0.13.3"
 
 [[package]]
 name = "opale-silex"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -98,18 +99,18 @@ dependencies = [
 
 [[package]]
 name = "opale-venus"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "opale-vk",
 ]
 
 [[package]]
 name = "opale-vk"
-version = "0.13.2"
+version = "0.13.3"
 
 [[package]]
 name = "opale-vulkan"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "opale-nuanceur",
  "opale-rendu",
@@ -120,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "opaled"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "basalte-manifest",
  "basalte-sys",
@@ -136,19 +137,19 @@ dependencies = [
 
 [[package]]
 name = "quartz-fb"
-version = "0.41.0"
+version = "0.41.1"
 
 [[package]]
 name = "quartz-hid"
-version = "0.41.0"
+version = "0.41.1"
 
 [[package]]
 name = "quartz-pci"
-version = "0.41.0"
+version = "0.41.1"
 
 [[package]]
 name = "quartz-rt"
-version = "0.41.0"
+version = "0.41.1"
 dependencies = [
  "basalte-abi",
  "basalte-acpi",
@@ -161,14 +162,14 @@ dependencies = [
 
 [[package]]
 name = "quartz-virtio"
-version = "0.41.0"
+version = "0.41.1"
 dependencies = [
  "quartz-pci",
 ]
 
 [[package]]
 name = "quartz-wire"
-version = "0.41.0"
+version = "0.41.1"
 dependencies = [
  "quartz-fb",
  "quartz-hid",

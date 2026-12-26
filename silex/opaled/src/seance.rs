@@ -16,7 +16,7 @@ use quartz_rt::{Line, Say, say};
 use quartz_wire::{Call, Words};
 
 use crate::partage::{Partage, fermer, purger};
-use crate::{DEVICE, ENDPOINT, Gpu, answer, now, ring, settle, settled};
+use crate::{DEVICE, ENDPOINT, Gpu, answer, mesure, now, ring, settle, settled};
 
 /// Sorties : l'une à l'écran, l'autre où la carte écrit.
 const OUTPUTS: usize = 2;
@@ -268,6 +268,9 @@ fn serve(atelier: &mut Atelier<'_, '_>, coffre: &mut Coffre<Partage>, asked: &De
             answer([STATUS_BUSY, 0, 0, 0]);
             continue;
         }
+        if call.words[0] == image::OP_KEEP {
+            mesure::dire();
+        }
         let joined = (call.handles, u64::from(call.bytes));
         let work = match coffre.accueillir(call.label, call.words, joined) {
             Accueil::Repondre(words) => {
@@ -300,7 +303,9 @@ fn serve(atelier: &mut Atelier<'_, '_>, coffre: &mut Coffre<Partage>, asked: &De
             }
             Travail::Image(resource) => {
                 answer(PENDING);
-                let suite = coffre.dessiner(atelier, &mut veille, resource);
+                let suite = mesure::temps(&mesure::DEMANDE, || {
+                    coffre.dessiner(atelier, &mut veille, resource)
+                });
                 #[cfg(feature = "essai-bureau")]
                 given(&suite);
                 suite
@@ -308,7 +313,9 @@ fn serve(atelier: &mut Atelier<'_, '_>, coffre: &mut Coffre<Partage>, asked: &De
             Travail::Scene(asks) => {
                 answer(PENDING);
                 let lend = |bytes| Partage::borrow(handle.0.take()?, bytes);
-                let suite = coffre.servir(atelier, &mut veille, &asks, lend);
+                let suite = mesure::temps(&mesure::DEMANDE, || {
+                    coffre.servir(atelier, &mut veille, &asks, lend)
+                });
                 if asks == image::Demande::Wipe && matches!(suite, Suite::Issue(_)) {
                     say(b"opaled: everything confided is forgotten\n");
                 }

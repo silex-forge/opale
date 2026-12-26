@@ -185,6 +185,9 @@ pub const OPEN_DEADLINE_MICROS: u64 = 10_000_000;
 
 /// Pause entre deux lectures de la barrière.
 const FENCE_WAIT_MICROS: u32 = 1500;
+/// Première pause, doublée ensuite jusqu'à [`FENCE_WAIT_MICROS`] : une copie
+/// courte ne paie pas l'attente d'une image entière.
+const FENCE_FIRST_MICROS: u32 = 20;
 /// `VK_COMMAND_GENERATE_REPLY_BIT_EXT`.
 const GENERATE_REPLY: u32 = 1;
 const FORMAT: VkFormat = VK_FORMAT_B8G8R8A8_UNORM;
@@ -206,6 +209,14 @@ struct Lien<T: Transport> {
 }
 
 type Encode<'f> = &'f dyn Fn(&mut Encoder<'_>, u32) -> Result<(), EncodeError>;
+
+/// Une commande dont la réponse n'est qu'un `VkResult` : son nom, son
+/// encodage, et le décodeur de sa réponse.
+type Simple<'f> = (
+    &'static str,
+    Encode<'f>,
+    fn(&mut Decoder<'_>) -> Result<VkResult, DecodeError>,
+);
 
 impl<T: Transport> Lien<T> {
     fn encode(what: &'static str, flags: u32, command: Encode<'_>) -> Result<Vec<u8>, Erreur> {
@@ -287,11 +298,44 @@ impl<T: Transport> Lien<T> {
     ) -> Result<R, Erreur> {
         self.alive(what)?;
         let bytes = Self::encode(what, GENERATE_REPLY, command)?;
+        self.answer(what, &bytes, reply)
+    }
+
+    /// Deux commandes à résultat en un seul aller-retour : l'hôte les exécute
+    /// dans l'ordre et écrit leurs réponses à la suite. La seconde part sans
+    /// attendre l'issue de la première : elle doit rester valide si celle-ci
+    /// est refusée. Les deux résultats sont rendus, à juger tous les deux ;
+    /// un périphérique perdu, dit par l'un ou l'autre, l'emporte aussitôt sur
+    /// tout refus.
+    fn pair(
+        &mut self,
+        first: Simple<'_>,
+        second: Simple<'_>,
+    ) -> Result<(VkResult, VkResult), Erreur> {
+        self.alive(first.0)?;
+        let mut bytes = Self::encode(first.0, GENERATE_REPLY, first.1)?;
+        bytes.extend(Self::encode(second.0, GENERATE_REPLY, second.1)?);
+        let results = self.answer(first.0, &bytes, |d| Ok((first.2(d)?, second.2(d)?)))?;
+        for (what, result) in [(first.0, results.0), (second.0, results.1)] {
+            if result == VK_ERROR_DEVICE_LOST {
+                return Err(self.refused(what, result));
+            }
+        }
+        Ok(results)
+    }
+
+    /// Envoie ces octets et décode la réponse.
+    fn answer<R>(
+        &mut self,
+        what: &'static str,
+        bytes: &[u8],
+        reply: impl FnOnce(&mut Decoder<'_>) -> Result<R, DecodeError>,
+    ) -> Result<R, Erreur> {
         let mut answer = vec![0u8; REPLY_MAX];
         // Sans réponse dans le délai, ou avec une réponse illisible, on ne
         // sait pas ce que l'hôte a exécuté : la carte est perdue.
         let before = self.transport.now();
-        if let Err(e) = self.transport.call(&bytes, &mut answer) {
+        if let Err(e) = self.transport.call(bytes, &mut answer) {
             self.lost = true;
             return Err(Erreur {
                 what,
@@ -316,7 +360,13 @@ impl<T: Transport> Lien<T> {
         command: Encode<'_>,
         reply: impl FnOnce(&mut Decoder<'_>) -> Result<VkResult, DecodeError>,
     ) -> Result<(), Erreur> {
-        match self.call(what, command, reply)? {
+        let result = self.call(what, command, reply)?;
+        self.judge(what, result)
+    }
+
+    /// Un résultat qui doit être `VK_SUCCESS`.
+    fn judge(&mut self, what: &'static str, result: VkResult) -> Result<(), Erreur> {
+        match result {
             VK_SUCCESS => Ok(()),
             other => Err(self.refused(what, other)),
         }
@@ -451,6 +501,9 @@ pub struct CarteVulkan<T: Transport> {
     recording: bool,
     pass: Option<Rect>,
     pending: bool,
+    /// La barrière est levée par un travail fini : à remettre avant de
+    /// soumettre.
+    raised: bool,
     /// Une commande a échoué : rien ne commence avant un abandon abouti.
     broken: bool,
     bound: Option<Encre>,
@@ -1585,6 +1638,7 @@ impl<T: Transport> CarteVulkan<T> {
             recording: false,
             pass: None,
             pending: false,
+            raised: false,
             broken: false,
             bound: None,
             fault: None,
@@ -1696,23 +1750,45 @@ impl<T: Transport> CarteVulkan<T> {
 
     /// Commence l'enregistrement, s'il ne l'est pas.
     fn record(&mut self) -> Result<(), Erreur> {
-        if !self.recording {
-            let commands = self.commands;
-            let info = VkCommandBufferBeginInfo::default();
-            self.lien.done(
-                "vkBeginCommandBuffer",
-                &|e, f| vk_begin_command_buffer(e, f, commands, &info),
-                vk_begin_command_buffer_reply,
-            )?;
+        if self.recording {
+            return Ok(());
+        }
+        let (commands, device, fence) = (self.commands, self.device, self.fence);
+        let info = VkCommandBufferBeginInfo::default();
+        let begin: Simple<'_> = (
+            "vkBeginCommandBuffer",
+            &|e, f| vk_begin_command_buffer(e, f, commands, &info),
+            vk_begin_command_buffer_reply,
+        );
+        let (reset, begun) = if self.raised {
+            // Commencer reste permis si la barrière n'a pas pu être remise.
+            self.lien.pair(
+                (
+                    "vkResetFences",
+                    &|e, f| vk_reset_fences(e, f, device, 1, &[fence]),
+                    vk_reset_fences_reply,
+                ),
+                begin,
+            )?
+        } else {
+            (VK_SUCCESS, self.lien.call(begin.0, begin.1, begin.2)?)
+        };
+        if begun == VK_SUCCESS {
             self.recording = true;
             self.bound = None;
         }
-        Ok(())
+        if reset == VK_SUCCESS {
+            self.raised = false;
+        }
+        // Les deux sont jugés.
+        let begun = self.lien.judge(begin.0, begun);
+        self.lien.judge("vkResetFences", reset).and(begun)
     }
 
     /// Finit l'enregistrement, le soumet, et attend la carte.
     fn submit(&mut self) -> Result<(), Erreur> {
-        let (commands, queue, fence) = (self.commands, self.queue, self.fence);
+        let (commands, queue) = (self.commands, self.queue);
+        let (device, fence) = (self.device, self.fence);
         self.stop_recording()?;
         let buffers = [commands];
         let submits = [VkSubmitInfo {
@@ -1720,49 +1796,66 @@ impl<T: Transport> CarteVulkan<T> {
             p_command_buffers: &buffers,
             ..Default::default()
         }];
-        self.lien.done(
-            "vkQueueSubmit",
-            &|e, f| vk_queue_submit(e, f, queue, 1, &submits, fence),
-            vk_queue_submit_reply,
+        // La barrière lue dans le même aller-retour : lisible même si la
+        // soumission est refusée, et déjà levée pour un travail court.
+        self.lien.start();
+        let (submitted, status) = self.lien.pair(
+            (
+                "vkQueueSubmit",
+                &|e, f| vk_queue_submit(e, f, queue, 1, &submits, fence),
+                vk_queue_submit_reply,
+            ),
+            (
+                "vkGetFenceStatus",
+                &|e, f| vk_get_fence_status(e, f, device, fence),
+                vk_get_fence_status_reply,
+            ),
         )?;
+        // Refusée, rien n'est soumis : l'état de la barrière ne dit rien.
+        self.lien.judge("vkQueueSubmit", submitted)?;
         self.pending = true;
-        self.finish()?;
+        self.await_card(status)?;
         self.settle()
     }
 
-    /// Attend la carte, bornée, puis remet la barrière.
+    /// Attend la carte, bornée.
     fn finish(&mut self) -> Result<(), Erreur> {
-        let (device, fence) = (self.device, self.fence);
         // L'attente est dans l'échéance de l'opération : chaque lecture de
         // la barrière et chaque pause y sont comptées (`Lien::charge`), pour
         // qu'une horloge figée ou qui recule ne rende pas l'attente sans
         // fin.
         self.lien.start();
-        loop {
-            let status = self.lien.call(
-                "vkGetFenceStatus",
-                &|e, f| vk_get_fence_status(e, f, device, fence),
-                vk_get_fence_status_reply,
-            )?;
-            match status {
-                VK_SUCCESS => break,
-                VK_NOT_READY => {}
-                other => return Err(self.lien.refused("vkGetFenceStatus", other)),
-            }
+        let status = self.fence_status()?;
+        self.await_card(status)
+    }
+
+    /// L'état de la barrière, tel que l'hôte le dit.
+    fn fence_status(&mut self) -> Result<VkResult, Erreur> {
+        let (device, fence) = (self.device, self.fence);
+        self.lien.call(
+            "vkGetFenceStatus",
+            &|e, f| vk_get_fence_status(e, f, device, fence),
+            vk_get_fence_status_reply,
+        )
+    }
+
+    /// Attend que la barrière, dont voici l'état, soit levée. Elle le reste
+    /// jusqu'au prochain enregistrement, qui la remet.
+    fn await_card(&mut self, mut status: VkResult) -> Result<(), Erreur> {
+        let mut pause = FENCE_FIRST_MICROS;
+        while status == VK_NOT_READY {
             // Une pause est du temps passé à attendre l'hôte, que l'horloge
             // avance ou non. Échéance dépassée : le travail soumis tourne
             // peut-être encore, la carte est perdue, rien ne sera
             // réenregistré ni détruit.
-            self.lien.transport.wait(FENCE_WAIT_MICROS);
-            self.lien
-                .charge("attente de la carte", u64::from(FENCE_WAIT_MICROS))?;
+            self.lien.transport.wait(pause);
+            self.lien.charge("attente de la carte", u64::from(pause))?;
+            pause = pause.saturating_mul(2).min(FENCE_WAIT_MICROS);
+            status = self.fence_status()?;
         }
-        self.lien.done(
-            "vkResetFences",
-            &|e, f| vk_reset_fences(e, f, device, 1, &[fence]),
-            vk_reset_fences_reply,
-        )?;
+        self.lien.judge("vkGetFenceStatus", status)?;
         self.pending = false;
+        self.raised = true;
         Ok(())
     }
 
@@ -2663,6 +2756,7 @@ impl<T: Transport> CarteVulkan<T> {
             recording,
             pass,
             pending,
+            raised,
             broken,
             bound,
             fault,
@@ -2697,6 +2791,7 @@ impl<T: Transport> CarteVulkan<T> {
         sans_pixel(recording);
         sans_pixel(pass);
         sans_pixel(pending);
+        sans_pixel(raised);
         sans_pixel(broken);
         sans_pixel(bound);
         sans_pixel(fault);

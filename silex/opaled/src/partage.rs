@@ -22,6 +22,8 @@ use opale_silex::projection::{Fermeture, Plages, Projection};
 use opale_venus::ring::Shared;
 use quartz_rt::say;
 
+use crate::mesure;
+
 const PAGE: u64 = 4096;
 /// Où les mémoires partagées sont projetées : à partir de 700 Gio, loin
 /// du tas (512 à 516 Gio), sur 64 Gio. Une adresse n'est redonnée qu'une
@@ -51,7 +53,7 @@ pub struct Partage {
     /// Projetée aussi en écriture.
     writable: bool,
     /// Mémoire de la carte : ses octets sont chassés des caches du
-    /// processeur avant d'être lus et après avoir été écrits.
+    /// processeur avant d'être lus, et écrits sans y passer.
     card: bool,
 }
 
@@ -182,9 +184,9 @@ impl Partage {
         fermer(self.handle) && gone
     }
 
-    /// Chasse ces octets des caches du processeur, dans les deux sens
-    /// (mémoire de la carte seulement) : ce qu'on vient d'écrire part en
-    /// mémoire, ce qu'on va lire en reviendra. Même raison que sur le banc
+    /// Chasse ces octets des caches du processeur (mémoire de la carte
+    /// seulement) : ce qu'on va lire reviendra de la mémoire. Ce qu'on écrit
+    /// n'y passe pas ([`Fenetre::verser`]). Même raison que sur le banc
     /// de l'hôte (`opale-banc`, `sys.rs`) : une carte qui ne partage pas
     /// le dernier niveau de cache écrit sans que le cache le sache.
     #[allow(unsafe_code)]
@@ -232,14 +234,18 @@ impl Shared for Partage {
         if !self.writable {
             return None;
         }
-        self.fenetre.write(offset, bytes)?;
-        self.flush(offset, bytes.len());
-        Some(())
+        mesure::temps(&mesure::ECRIT, || {
+            if self.card {
+                self.fenetre.verser(offset, bytes)
+            } else {
+                self.fenetre.write(offset, bytes)
+            }
+        })
     }
 
     fn read(&self, offset: usize, out: &mut [u8]) -> Option<()> {
         self.fenetre.at(offset, out.len())?;
-        self.flush(offset, out.len());
+        mesure::temps(&mesure::CHASSE, || self.flush(offset, out.len()));
         self.fenetre.read(offset, out)
     }
 }
@@ -250,7 +256,8 @@ impl Lecture for Partage {
     }
 
     fn read(&self, offset: u64, out: &mut [u8]) -> Option<()> {
-        Shared::read(self, usize::try_from(offset).ok()?, out)
+        let offset = usize::try_from(offset).ok()?;
+        mesure::temps(&mesure::LU, || Shared::read(self, offset, out))
     }
 }
 

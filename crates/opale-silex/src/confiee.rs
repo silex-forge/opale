@@ -312,7 +312,7 @@ impl Confiee {
                 source
                     .read(offset.saturating_add(at), &mut raw)
                     .ok_or(Echec::Carte)?;
-                pixels.extend(raw.chunks_exact(4).map(word));
+                pixels.extend(raw.as_chunks().0.iter().map(|p| u32::from_le_bytes(*p)));
             }
             let top = zone.y.saturating_add_unsigned(done);
             let band = Rect::new(zone.x, top, zone.w, height);

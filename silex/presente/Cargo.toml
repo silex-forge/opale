@@ -28,8 +28,12 @@ essai-bureau = []
 # juste avant de lui demander de la lire. `opaled` est celui qu'on livre.
 # Jamais livré.
 essai-reprise = ["essai-bureau"]
+# Pour `silex/essais/mesure.py` : il mesure ce que coûtent un appel, une copie
+# et une image, sans dessiner de bureau. Jamais livré.
+essai-mesure = []
 
 [dependencies]
+opale-scene = { path = "../../crates/opale-scene" }
 opale-rendu = { path = "../../crates/opale-rendu" }
 opale-silex = { path = "../../crates/opale-silex" }
 basalte-sys = { path = "../../target/quartz/target/basalte/user/sys", features = ["alloc"] }

@@ -51,6 +51,29 @@ mod un {
         }
     }
 
+    /// Écrit huit octets droit en mémoire, sans les laisser dans les caches :
+    /// une ligne qui y serait en sort. Dans le désordre, jusqu'à [`barriere`].
+    pub unsafe fn verser(at: *mut u64, value: u64) {
+        // SAFETY: de même.
+        unsafe {
+            asm!("movnti qword ptr [{0}], {1}", in(reg) at, in(reg) value,
+                options(nostack, preserves_flags));
+        }
+    }
+
+    /// Écrit la ligne de cache de cette adresse en mémoire, et l'ôte des
+    /// caches.
+    pub unsafe fn chasser(at: *const u8) {
+        // SAFETY: de même ; rien n'est changé.
+        unsafe { asm!("clflush [{0}]", in(reg) at, options(nostack, preserves_flags)) };
+    }
+
+    /// Tout ce qui est écrit avant est visible avant ce qui l'est après.
+    pub fn barriere() {
+        // SAFETY: `mfence` n'a pas d'opérande.
+        unsafe { asm!("mfence", options(nostack, preserves_flags)) };
+    }
+
     /// Lit un mot de contrôle : sur `x86_64`, une lecture ordinaire vaut
     /// `SeqCst` quand les écritures sont des échanges.
     pub unsafe fn mot(at: *mut u32) -> u32 {
@@ -95,6 +118,20 @@ mod un {
         unsafe { at.write_volatile(value) };
     }
 
+    pub unsafe fn verser(at: *mut u64, value: u64) {
+        // SAFETY: tenu par l'appelant.
+        unsafe { at.write_volatile(value) };
+    }
+
+    pub unsafe fn chasser(at: *const u8) {
+        // SAFETY: tenu par l'appelant ; lire suffit à juger l'adresse.
+        let _ = unsafe { at.read_volatile() };
+    }
+
+    pub fn barriere() {
+        core::sync::atomic::fence(Ordering::SeqCst);
+    }
+
     pub unsafe fn mot(at: *mut u32) -> u32 {
         // SAFETY: tenu par l'appelant.
         unsafe { AtomicU32::from_ptr(at) }.load(Ordering::SeqCst)
@@ -106,4 +143,4 @@ mod un {
     }
 }
 
-pub(crate) use un::{huit, mot, octet, poser_mot, poser_octet};
+pub(crate) use un::{barriere, chasser, huit, mot, octet, poser_mot, poser_octet, verser};

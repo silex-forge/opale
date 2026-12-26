@@ -13,8 +13,9 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.13.2** — Opale reçoit d'un bureau sa scène et ses surfaces, les
-compose sous QEMU, et la carte porte l'image à l'écran sans le processeur.
+**État : 0.13.3** — Opale reçoit d'un bureau sa scène et ses surfaces, les
+compose sous QEMU, et la carte porte l'image à l'écran sans le processeur ; ce
+que le bureau lui copie passe bien plus vite (tableau dans `CHANGELOG.md`).
 
 ## Ce qu'elle fait
 
@@ -794,8 +795,10 @@ relectures fausses sur 300, d'une exécution à l'autre. Le banc chasse donc
 les caches du processeur (`clflush` entre deux `mfence`) avant de lire et
 après avoir écrit une mémoire de la carte : 0 relecture fausse. Le pilote
 Vulkan de l'hôte fait de même pour ses propres projections. Sur Silex, la
-projection d'une mémoire de carte devra être sans cache, ou chassée de même :
-c'est écrit dans les demandes à Quartz et à Basalte.
+projection d'une mémoire de carte devrait être sans cache, ou chassée de même :
+c'est écrit dans les demandes à Quartz et à Basalte. Depuis la 0.13.3, `opaled`
+l'écrit sans passer par les caches (`Fenetre::verser`) et ne les chasse plus
+qu'avant de lire.
 
 **Une seconde cause possible, écartée par la mesure (0.7.1).** Jusqu'à la
 0.7.0 la relecture se faisait sans la barrière de mémoire
@@ -823,7 +826,8 @@ minute, trois tours ; médianes des trois tours, carte intégrée,
 
 L'**ombre** ajoute donc environ 0,12 ms et le **verre** environ 0,22 ms à
 l'image de la fenêtre qui se déplace, vus du client. Ce n'est pas le temps
-de calcul de la carte seule : la barrière est relue toutes les 1,5 ms et le
+de calcul de la carte seule : la barrière était relue toutes les 1,5 ms
+(depuis la 0.13.3, après 20 µs, puis de moins en moins souvent) et le
 transport domine. Mémoire de carte : aucune de plus pour l'ombre ; le verre
 se sert du relais que la carte ouvre de toute façon (une image de la taille
 de l'écran, 4 000 Kio en 1280 × 800). Le bureau d'essai tient 31 696 Kio en
@@ -886,7 +890,7 @@ Ce qu'elles disent, honnêtement :
 - **la durée ne suit pas le nombre de pixels** : recomposer 399 pixels ou
   1 024 000 coûte du même ordre. Sur ce banc l'image est dominée par les
   allers-retours du transport (chaque commande à réponse est attendue ;
-  la barrière est relue toutes les 1,5 ms), pas par le remplissage, que
+  la barrière était relue toutes les 1,5 ms jusqu'à la 0.13.2), pas par le remplissage, que
   cette carte fait en bien moins d'une milliseconde. Le gain des zones
   abîmées se lit dans la colonne des pixels — donc en énergie et en bande
   passante mémoire — pas dans celle des millisecondes ;
@@ -1179,6 +1183,10 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   Sans que le moteur y touche, « tout oublier » répond fait et la même séance
   montre l'image suivante ; juste avant une lecture, le moteur meurt sans un mot
   de plus, l'écran passe à l'image neutre puis à l'image 2D, comparées au pixel.
+- `silex/essais/mesure.py` (2026-12-26, binaires `OPALE_ESSAI=mesure`) : ce que
+  coûtent, vus du bureau, une copie, un dessin et une présentation, en
+  1360 × 768 et 3840 × 2160. Il ne juge rien ; ses chiffres sont dans
+  `CHANGELOG.md` (0.13.3).
 
 ### Ce qui ne l'est pas
 

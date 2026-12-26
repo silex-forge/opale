@@ -198,6 +198,53 @@ fn a_surface_is_transparent_until_written_then_only_its_zone_changes() {
     assert_eq!(confiee.draw(&mut carte, seen), Ok(Some(seen)));
 }
 
+/// Largeur, hauteur, pas et décalage viennent du bureau : chaque pixel arrive
+/// à sa place, ceux d'entre les lignes jamais, et un mot de moins est refusé.
+#[test]
+fn every_width_stride_and_offset_lands_exactly() {
+    for (w, h) in [(1, 1), (1, 5), (2, 3), (3, 4), (7, 2), (8, 8), (13, 3)] {
+        for pad in [0, 1, 2, 5] {
+            for lead in [0, 1, 3] {
+                let context = format!("{w}x{h}, pas +{pad}, décalage {lead}");
+                let (mut confiee, mut carte) = started();
+                confiee.create(&mut carte, (1, 9), (16, 16)).unwrap();
+                pose(&mut confiee, &[couche(1, 9, (0, 0, 16, 16), 1)]).unwrap();
+                let stride = w + pad;
+                let last = lead + stride * (h - 1) + w;
+                let words: Vec<u32> = (0..last).map(|i| 0xFFA5_0000 | i).collect();
+                let zone = Rect::new(2, 3, w, h);
+                let at = (u64::from(lead) * 4, stride * 4);
+                let short = Memoire::of(&words[1..]);
+                assert_eq!(
+                    confiee.update(&mut carte, Some(&short), (1, zone), at, || true),
+                    refus(MOTIF_TRANSFERT),
+                    "{context}"
+                );
+                assert_eq!(short.reads.get(), 0, "{context}");
+                confiee
+                    .update(
+                        &mut carte,
+                        Some(&Memoire::of(&words)),
+                        (1, zone),
+                        at,
+                        || true,
+                    )
+                    .unwrap();
+                confiee.draw(&mut carte, AUCUNE).unwrap();
+                for (rank, pixel) in (0..).zip(carte.pixels()) {
+                    let (x, y) = (rank % W, rank / W);
+                    let wanted = if (2..2 + w).contains(&x) && (3..3 + h).contains(&y) {
+                        words[(lead + stride * (y - 3) + x - 2) as usize]
+                    } else {
+                        BACK
+                    };
+                    assert_eq!(*pixel, wanted, "{context} : {x}, {y}");
+                }
+            }
+        }
+    }
+}
+
 /// Une zone plus grande que ce qui se copie d'un coup arrive entière.
 #[test]
 fn a_zone_larger_than_a_band_arrives_whole() {

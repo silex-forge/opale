@@ -22,6 +22,9 @@ essai-bloque = []
 # Pour le scénario `gpu-opale-bureau` : la seconde séance finit par la mort
 # du service, son image à l'écran. Jamais livré.
 essai-bureau = []
+# Pour `silex/essais/mesure.py` : dit au journal, à chaque `OP_KEEP`, où est
+# passé le temps depuis le précédent. Jamais livré.
+essai-mesure = []
 
 [dependencies]
 opale-memoire = { path = "../memoire" }

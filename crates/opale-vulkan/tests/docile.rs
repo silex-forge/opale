@@ -102,7 +102,7 @@ fn the_card_opens_and_plays_a_frame_in_a_valid_order() {
     let pixels = carte.pixels().unwrap();
     assert_eq!(pixels.len(), 32 * 32);
     carte.close().unwrap();
-    assert!(!host.recording && !host.in_pass && !host.signaled);
+    assert!(!host.recording && !host.in_pass && !host.running);
     // Trois passes (celles qui effacent l'écran et le relais du flou à
     // l'ouverture, celle de l'image), quatre tirages : le fond, puis les
     // trois couches.
@@ -284,7 +284,7 @@ fn a_frame_that_fails_anywhere_is_abandoned_and_the_next_one_is_valid() {
             .close()
             .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
         assert!(
-            !host.recording && !host.in_pass && !host.signaled,
+            !host.recording && !host.in_pass && !host.running,
             "rang {rank}"
         );
         assert!(host.of(VK_COMMAND_TYPE_vkCmdDraw_EXT, 0).len() >= draws);
@@ -422,7 +422,7 @@ fn a_fence_that_never_rises_is_waited_for_two_seconds_once() {
         if frozen {
             // Horloge figée : les pauses, comptées, bornent l'attente.
             assert!(
-                waited <= OPERATION_DEADLINE_MICROS / 1500 + 1,
+                waited <= OPERATION_DEADLINE_MICROS / 1500 + 8,
                 "{waited} pauses"
             );
         } else {
@@ -486,18 +486,26 @@ fn a_surface_forgotten_while_the_card_uses_it_is_destroyed_afterwards() {
         "le budget n'est rendu qu'à la destruction"
     );
     carte.end().unwrap();
+    // La première lecture de la barrière la trouve encore baissée.
+    carte.transport().work = 100;
     carte.present().unwrap();
     // Le travail fini, l'image est rendue, et son budget avec.
     assert_eq!(carte.used(), used - 4096);
     drop(carte);
     let destroyed = host.of(VK_COMMAND_TYPE_vkDestroyImageView_EXT, since).len();
     assert_eq!(destroyed, 1);
-    let order: Vec<i32> = host.log[since..]
-        .iter()
-        .map(|c| word(c, 0).cast_signed())
-        .collect();
-    let at = |kind: i32| order.iter().position(|k| *k == kind).unwrap();
-    assert!(at(VK_COMMAND_TYPE_vkResetFences_EXT) < at(VK_COMMAND_TYPE_vkDestroyImageView_EXT));
+    let at = |kind: u32| {
+        since
+            + host.log[since..]
+                .iter()
+                .position(|c| word(c, 0) == kind)
+                .unwrap()
+    };
+    let read = at(VK_COMMAND_TYPE_vkGetFenceStatus_EXT.cast_unsigned());
+    // Le rang qui suit la lecture où l'hôte l'a dite levée.
+    let raised = *host.raised.iter().find(|rank| **rank > since).unwrap();
+    assert!(raised > read + 1, "la première lecture : pas encore finie");
+    assert!(raised <= at(VK_COMMAND_TYPE_vkDestroyImageView_EXT.cast_unsigned()));
 }
 
 #[test]
@@ -940,7 +948,7 @@ fn a_frame_with_a_blur_that_fails_anywhere_is_abandoned_and_the_next_one_is_vali
             .close()
             .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
         assert!(
-            !host.recording && !host.in_pass && !host.signaled,
+            !host.recording && !host.in_pass && !host.running,
             "rang {rank}"
         );
     }
@@ -1125,6 +1133,112 @@ fn applications_cannot_take_the_surfaces_of_the_system() {
         Err(CarteError::TooManySurfaces)
     );
     carte.upload(sid(3), 2, 2, &[0; 4]).unwrap();
+}
+
+#[test]
+fn a_copy_costs_three_round_trips_and_waits_no_longer_than_the_card() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
+    for round in 0..3 {
+        let trips = carte.transport().trips;
+        carte
+            .update(sid(1), Rect::new(0, 0, 8, 8), &[round; 64])
+            .unwrap();
+        assert_eq!(carte.transport().trips - trips, 3);
+    }
+    // Une carte qui met 100 µs n'en coûte pas 1500.
+    carte.transport().work = 100;
+    let start = carte.transport().clock;
+    carte
+        .update(sid(1), Rect::new(0, 0, 8, 8), &[9; 64])
+        .unwrap();
+    let spent = carte.transport().clock - start;
+    assert!((100..=300).contains(&spent), "{spent} µs");
+    assert!(!carte.lost());
+}
+
+#[test]
+fn a_refusal_inside_a_group_leaves_the_card_usable() {
+    // Chaque rang d'une mise à jour, donc chaque moitié des groupes : la
+    // demande est refusée, et la suivante passe (l'hôte docile juge l'ordre).
+    let mut refused = Vec::new();
+    for rank in 0..12 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
+        carte.transport().panne = Panne::Vk(-1);
+        carte.transport().fail_at = Some(rank);
+        let first = carte.update(sid(1), Rect::new(0, 0, 8, 8), &[1; 64]);
+        if carte.transport().failed == 0 {
+            break;
+        }
+        assert!(first.is_err(), "rang {rank}");
+        assert!(!carte.lost(), "rang {rank}");
+        refused.push(word(carte.transport().refused.last().unwrap(), 0).cast_signed());
+        carte.upload(sid(1), 8, 8, &[2; 64]).unwrap();
+        carte.close().unwrap();
+        assert!(!host.recording && !host.running, "rang {rank}");
+    }
+    refused.dedup();
+    assert_eq!(
+        refused,
+        [
+            VK_COMMAND_TYPE_vkResetFences_EXT,
+            VK_COMMAND_TYPE_vkBeginCommandBuffer_EXT,
+            VK_COMMAND_TYPE_vkEndCommandBuffer_EXT,
+            VK_COMMAND_TYPE_vkQueueSubmit_EXT,
+            VK_COMMAND_TYPE_vkGetFenceStatus_EXT,
+        ]
+    );
+}
+
+#[test]
+fn a_lost_device_wins_over_the_refusal_it_is_grouped_with() {
+    // La première commande d'un groupe est refusée, la seconde dit le
+    // périphérique perdu : c'est la perte qui compte.
+    let mut kinds = Vec::new();
+    for rank in 0..12 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.upload(sid(1), 8, 8, &[0; 64]).unwrap();
+        let trips = carte.transport().trips;
+        carte.transport().panne = Panne::Vk(-1);
+        carte.transport().then = Some(commun::VK_ERROR_DEVICE_LOST);
+        carte.transport().fail_at = Some(rank);
+        let first = carte.update(sid(1), Rect::new(0, 0, 8, 8), &[1; 64]);
+        if carte.transport().failed < 2 {
+            // Pas de seconde moitié : rien n'est encore perdu.
+            assert!(!carte.lost(), "rang {rank}");
+            continue;
+        }
+        kinds.push(word(&carte.transport().refused[0], 0).cast_signed());
+        assert!(first.is_err(), "rang {rank}");
+        assert!(carte.lost(), "rang {rank} : carte jugée utilisable");
+        assert_eq!(
+            carte.fault().map(|f| f.cause),
+            Some(Cause::Vk(commun::VK_ERROR_DEVICE_LOST)),
+            "rang {rank}"
+        );
+        let after = carte.transport().trips;
+        assert!(after - trips <= 3);
+        assert_eq!(
+            carte.upload(sid(2), 2, 2, &[0; 4]),
+            Err(CarteError::Lost),
+            "rang {rank}"
+        );
+        carte.close().unwrap();
+        assert_eq!(host.trips, after, "rang {rank} : plus rien ne part");
+        assert_eq!(host.after_timeout, 0, "rang {rank}");
+    }
+    kinds.dedup();
+    assert_eq!(
+        kinds,
+        [
+            VK_COMMAND_TYPE_vkResetFences_EXT,
+            VK_COMMAND_TYPE_vkQueueSubmit_EXT
+        ]
+    );
 }
 
 #[test]

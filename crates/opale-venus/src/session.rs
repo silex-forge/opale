@@ -101,6 +101,7 @@ const FIRST_PAUSE: u32 = 5;
 const LONGEST_PAUSE: u32 = 1000;
 /// Ce qui est écrit en tête de la zone de réponse avant chaque commande à
 /// réponse : un type de commande qui n'existe pas, que tout décodeur refuse.
+/// Seize octets : les deux résultats d'un groupe de deux commandes.
 const POISON: [u8; 16] = [0xFF; 16];
 /// `VK_COMMAND_GENERATE_REPLY_BIT_EXT`, que l'appelant met dans sa commande
 /// à réponse.

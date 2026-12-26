@@ -33,7 +33,7 @@ impl Fenetre {
     /// # Safety
     ///
     /// `base` est multiple de huit ; ces octets sont ceux d'une projection,
-    /// lisible, et inscriptible si [`Fenetre::write`] ou
+    /// lisible, et inscriptible si [`Fenetre::write`], [`Fenetre::verser`] ou
     /// [`Fenetre::poser_mot`] sert, tant que sert cette valeur ou une copie.
     /// Sur Silex, son auteur peut l'ôter : y toucher tue alors le processus.
     /// Aucune référence de Rust ne les désigne.
@@ -86,6 +86,44 @@ impl Fenetre {
             unsafe { acces::poser_octet(to, *byte) };
             to = to.wrapping_add(1);
         }
+        Some(())
+    }
+
+    /// Écrit ces octets droit en mémoire, hors des caches ; rien s'ils n'y
+    /// tiennent pas tous. Pour une mémoire que la carte lit sans regarder nos
+    /// caches : écrire puis chasser chaque ligne ferait de même, bien plus
+    /// lentement. Fini, tout est en mémoire.
+    #[allow(unsafe_code)]
+    pub fn verser(&self, offset: usize, bytes: &[u8]) -> Option<()> {
+        let to = self.at(offset, bytes.len())?;
+        let (head, rest) = bytes.split_at(to.align_offset(8).min(bytes.len()));
+        let (words, tail) = rest.as_chunks::<8>();
+        let middle = head.len();
+        let last = middle.wrapping_add(words.len().wrapping_mul(8));
+        // Les bouts, moins de huit octets chacun, passent par les caches :
+        // leur ligne en est chassée. La barrière avant : rien ici ne compte
+        // sur l'ordre d'une écriture et de la chasse de sa ligne, que tous les
+        // processeurs ne promettent pas.
+        let ends = [(0, head), (last, tail)];
+        for (from, end) in ends {
+            self.write(offset.wrapping_add(from), end)?;
+        }
+        if !(head.is_empty() && tail.is_empty()) {
+            acces::barriere();
+        }
+        for (from, end) in ends {
+            for at in 0..end.len() {
+                // SAFETY: un des octets de `bytes`, dans la fenêtre.
+                unsafe { acces::chasser(to.wrapping_add(from.wrapping_add(at))) };
+            }
+        }
+        let mut at = to.wrapping_add(middle);
+        for word in words {
+            // SAFETY: `at` avance avec `words` ; après `head`, il est aligné.
+            unsafe { acces::verser(at.cast(), u64::from_ne_bytes(*word)) };
+            at = at.wrapping_add(8);
+        }
+        acces::barriere();
         Some(())
     }
 

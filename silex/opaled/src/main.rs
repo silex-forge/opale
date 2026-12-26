@@ -28,6 +28,7 @@ extern crate alloc;
 
 #[cfg(feature = "essai-bloque")]
 mod bloque;
+mod mesure;
 mod partage;
 mod seance;
 
@@ -240,7 +241,9 @@ impl Pilote for Gpu {
     }
 
     fn submit(&mut self, command: &[u8]) -> Option<()> {
-        let answer = self.request([OP_SUBMIT, 0, 0, 0], command, None)?;
+        let answer = mesure::temps(&mesure::SOUMIS, || {
+            self.request([OP_SUBMIT, 0, 0, 0], command, None)
+        })?;
         if let Some(stray) = answer.handle {
             let _ = handle_close(stray);
         }
@@ -254,9 +257,11 @@ impl Pilote for Gpu {
     }
 
     fn pause(&mut self, micros: u32) {
-        if quartz_rt::pause(u64::from(micros).saturating_mul(1000)).is_err() {
-            thread_yield();
-        }
+        mesure::temps(&mesure::ATTENDU, || {
+            if quartz_rt::pause(u64::from(micros).saturating_mul(1000)).is_err() {
+                thread_yield();
+            }
+        });
     }
 }
 

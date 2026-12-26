@@ -59,6 +59,58 @@ fn a_write_stays_inside() {
     assert_eq!(out[13..], [7; 3]);
 }
 
+/// L'écriture directe en mémoire : mêmes octets qu'une écriture ordinaire, à
+/// tout décalage et toute longueur, et rien à côté.
+#[test]
+fn a_direct_write_is_the_same_bytes_and_nothing_else() {
+    let len = 64;
+    let bytes: Vec<u8> = (1..=64).collect();
+    for offset in 0..=len + 1 {
+        for count in 0..=len + 1 {
+            let (_words, fenetre) = memoire(len);
+            fenetre.write(0, &[0xAA; 64]).unwrap();
+            let part = bytes.get(..count).unwrap_or(&[7; 65]);
+            let done = fenetre.verser(offset, part);
+            let mut out = [0; 64];
+            fenetre.read(0, &mut out).unwrap();
+            let mut wanted = [0xAA; 64];
+            if offset + count <= len {
+                assert_eq!(done, Some(()));
+                wanted[offset..offset + count].copy_from_slice(part);
+            } else {
+                assert_eq!(done, None);
+            }
+            assert_eq!(out, wanted, "{offset}, {count}");
+        }
+    }
+    let (_words, fenetre) = memoire(8);
+    assert_eq!(fenetre.verser(usize::MAX, &[1; 2]), None);
+}
+
+/// De même quand la fenêtre ne commence pas sur huit octets, et sans rien
+/// toucher autour d'elle.
+#[test]
+fn a_direct_write_from_an_odd_base_stays_inside() {
+    let bytes: Vec<u8> = (1..=40).collect();
+    for lead in 0..8 {
+        for offset in 0..9 {
+            for count in 0..=40 - offset {
+                let mut words = vec![0xAAAA_AAAA_AAAA_AAAA_u64; 7];
+                let base = words.as_mut_ptr().cast::<u8>().wrapping_add(lead);
+                // SAFETY: 40 octets depuis `lead < 8`, dans les 56 de `words`,
+                // relus seulement après la dernière écriture de la fenêtre.
+                let fenetre = unsafe { Fenetre::new(base, 40) };
+                fenetre.verser(offset, &bytes[..count]).unwrap();
+                assert_eq!(fenetre.verser(offset, &[7; 41]), None);
+                let seen: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+                let mut wanted = [0xAA; 56];
+                wanted[lead + offset..lead + offset + count].copy_from_slice(&bytes[..count]);
+                assert_eq!(seen, wanted, "{lead}, {offset}, {count}");
+            }
+        }
+    }
+}
+
 /// Les mots de contrôle : alignés, entiers, chacun à sa place.
 #[test]
 fn a_control_word_is_aligned_and_alone() {

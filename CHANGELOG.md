@@ -1,5 +1,44 @@
 # Journal des versions d'Opale
 
+## 0.13.3 — 2026-12-26 · « Copier sans attendre »
+
+Sujet sensible (mémoire partagée avec la carte, tailles venues du bureau). Rien
+ne change pour le bureau ni dans le protocole. À prendre avec Quartz 0.41.1 et
+Basalte 0.39.0 ; sous QEMU, il faut `+invtsc` pour que ce noyau tienne ses
+échéances fines.
+
+Ordres de grandeur, sous QEMU avec Venus, sur une machine occupée, un à trois
+tours ; pas des seuils. Médianes, en millisecondes :
+
+| | 0.13.2, Basalte 0.38.1 | 0.13.2, Basalte 0.39.0 | 0.13.3, Basalte 0.39.0 |
+|---|---|---|---|
+| copier 1 Mio, 1360 × 768 | 24 à 39 | 11 | 1,8 à 3,0 |
+| copier 32 Mio, 3840 × 2160 | non mesuré | 545 | 52 |
+| copier une zone de 256 × 24, 1360 × 768 | 6,6 à 16 | 3,1 | 0,8 à 1,0 |
+| redessiner cette zone | 10 à 20 | 2,3 | 0,4 |
+| redessiner tout l'écran, 3840 × 2160 | non mesuré | 8,9 | 8,6 |
+
+- **Écriture directe dans la mémoire de la carte** (`Fenetre::verser`) : par mots
+  de huit octets et sans passer par les caches, au lieu d'octet par octet puis
+  d'une chasse de chaque ligne.
+- **Pixels convertis par blocs**, et non par un appel de copie pour chacun.
+- **Trois allers-retours avec l'hôte par copie au lieu de cinq** : remettre la
+  barrière avec le début de l'enregistrement, la lire avec la soumission. Seules
+  des commandes qui restent valides si la précédente est refusée sont groupées ;
+  chaque résultat est jugé, et un refus laisse la carte utilisable comme avant.
+  Un périphérique perdu, dit par l'une ou l'autre, l'emporte sur tout refus.
+- **L'attente de la carte commence par 20 µs**, doublées jusqu'à 1,5 ms, au lieu
+  de 1,5 ms d'emblée. L'échéance d'une opération ne change pas.
+- Essais neufs : bornes, alignements et longueurs de l'écriture directe,
+  largeurs, pas et décalages d'une copie, refus de chaque commande d'un groupe,
+  réponse manquante d'un groupe, nombre d'allers-retours.
+- La barrière de la carte reste levée entre deux travaux : l'essai qui bloque
+  l'hôte (`OPALE_ESSAI=bloque`) la remet donc lui-même, et dit si c'est fait.
+- Banc de mesure `silex/essais/mesure.py`, construction `OPALE_ESSAI=mesure` ;
+  absent de la construction livrée. Il refuse de mesurer si le noyau ne tient
+  pas d'échéances fines ; ses deux binaires portent une marque d'essai, qu'une
+  clé ne doit pas contenir.
+
 ## 0.13.2 — 2026-12-26 · « Un clone neuf suffit »
 
 Aucun changement de comportement. La 0.13.1, poussée mais non étiquetée (sa CI

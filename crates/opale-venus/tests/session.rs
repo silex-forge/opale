@@ -379,6 +379,21 @@ fn a_stale_reply_never_passes_for_a_new_one() {
     );
 }
 
+/// Deux réponses attendues à la suite (huit octets chacune), une seule écrite :
+/// la seconde ne passe ni pour celle d'avant, ni pour un succès.
+#[test]
+fn a_second_reply_never_written_is_not_the_one_before() {
+    let mut b = bench(Host::Honest);
+    let mut session = Session::open(&mut b, config()).unwrap();
+    b.answer = vec![9; 16];
+    let mut reply = [0u8; 16];
+    session.call(&mut b, &command(1, 16), &mut reply).unwrap();
+    assert_eq!(reply, [9; 16]);
+    b.answer = vec![7; 8];
+    session.call(&mut b, &command(2, 16), &mut reply).unwrap();
+    assert_eq!((&reply[..8], &reply[8..]), (&[7; 8][..], &[0xFF; 8][..]));
+}
+
 #[test]
 fn a_reply_larger_than_the_zone_is_refused_before_anything_is_sent() {
     let mut b = bench(Host::Honest);
