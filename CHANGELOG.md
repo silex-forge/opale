@@ -1,5 +1,15 @@
 # Journal des versions d'Opale
 
+## 0.13.2 — 2026-12-26 · « Un clone neuf suffit »
+
+Aucun changement de comportement. La 0.13.1, poussée mais non étiquetée (sa CI
+était rouge), est reprise ici : lire son entrée ci-dessous.
+
+- **`check.sh` rapporte Quartz et Basalte avant tout `cargo` dans `silex/`**
+  (`outils/quartz.sh`, puis `outils/arbres.sh`). Le contrôle du format venait
+  avant, et lisait des manifestes absents d'un clone neuf. La révision de Basalte
+  reste celle que Quartz épingle ; Opale ne la répète pas.
+
 ## 0.13.1 — 2026-12-26 · « Ce qui est prêté se reprend »
 
 Sujet sensible (mémoire partagée, mort du service). À prendre avec Quartz 0.41.0

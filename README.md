@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.13.1** — Opale reçoit d'un bureau sa scène et ses surfaces, les
+**État : 0.13.2** — Opale reçoit d'un bureau sa scène et ses surfaces, les
 compose sous QEMU, et la carte porte l'image à l'écran sans le processeur.
 
 ## Ce qu'elle fait

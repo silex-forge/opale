@@ -5,7 +5,8 @@
 #         ./check.sh --carte    (en plus : l'essai de bout en bout contre
 #                                virgl_test_server et la carte de l'hôte)
 #
-# Étapes : sommes des fichiers tiers, dépendances git, rien de personnel, format, dépendances (aucune tierce
+# Étapes : sommes des fichiers tiers, dépendances git, sources de `silex/`
+# rapportées, rien de personnel, format, dépendances (aucune tierce
 # dans le produit), en-têtes des crates, clippy, construction sans `std`,
 # essais (dont : source engendré à jour, modules SPIR-V à jour),
 # documentation.
@@ -46,6 +47,12 @@ outils/licences.sh | diff -q - LICENCES-TIERCES.md >/dev/null \
 
 step "dépendances git : dependances.toml"
 outils/dependances.sh
+
+# Avant tout `cargo` dans `silex/` : dans un clone neuf, ses manifestes
+# nomment des sources qui n'y sont pas encore, et même le format les lit.
+step "silex/ : Quartz, et Basalte à la révision qu'il épingle"
+outils/quartz.sh
+outils/arbres.sh
 
 step "rien de personnel dans les fichiers suivis"
 if git ls-files -z -- . ':!tiers' | xargs -0 grep -nIE \
@@ -111,8 +118,8 @@ fi
 (cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
 
 # Les services de Silex dépendent de Quartz et de Basalte, aux révisions
-# épinglées et à elles seules : `silex/construire.sh` les rapporte et le
-# vérifie (`outils/quartz.sh`, `outils/arbres.sh`).
+# épinglées et à elles seules : rapportées plus haut, et vérifiées encore par
+# `silex/construire.sh`.
 step "silex/ : clippy et construction (opaled, opale-presente)"
 silex/construire.sh clippy
 silex/construire.sh
