@@ -83,6 +83,11 @@ if grep -rlw --include='*.rs' 'unsafe' crates outils | grep -v '^outils/opale-ba
     exit 1
 fi
 
+step "inventaires de l'oubli : aucun champ ignoré par « _ »"
+if grep -nE '^\s+\w+: _,$' crates/opale-vulkan/src/lib.rs crates/opale-silex/src/{coffre,confiee}.rs; then
+    fail "un champ est nommé puis ignoré : le classer (crates/opale-vulkan/src/inventaire.rs)"
+fi
+
 step "clippy (-D warnings, toutes cibles)"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -97,11 +102,11 @@ cargo test --workspace --locked
 step "documentation (avertissements refusés)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
-step "silex/ : unsafe seulement dans partage.rs et aux points d'entrée"
+step "silex/ : unsafe seulement dans opale-memoire, partage.rs et aux points d'entrée"
 if grep -rnw --include='*.rs' 'unsafe' silex/opaled/src silex/presente/src \
     | grep -v '^silex/opaled/src/partage.rs:' \
     | grep -v 'unsafe_code\|unsafe(no_mangle)\|(unsafe { Buffer::new(word) })'; then
-    fail "unsafe dans silex/ hors de partage.rs et des points d'entrée"
+    fail "unsafe dans silex/ hors d'opale-memoire, de partage.rs et des points d'entrée"
 fi
 (cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
 
@@ -116,11 +121,15 @@ fi
 step "silex/ : clippy et construction (opaled, opale-presente)"
 silex/construire.sh clippy
 silex/construire.sh
+step "silex/ : essais d'opale-memoire (accès partagés, tas balayé après l'oubli)"
+(cd silex && cargo clippy -p opale-memoire --all-targets --locked -- -D warnings &&
+    cargo test -p opale-memoire --locked)
 
 if [[ "$mode" == "--carte" ]]; then
     step "bout en bout : virgl_test_server --venus et la carte de l'hôte"
-    # Triangle, anneau (plein, refus de l'hôte, head menteur) et composition
-    # (les scènes au hasard de la carte logicielle), sur la carte de l'hôte.
+    # Triangle, anneau (plein, refus de l'hôte, head menteur), « tout oublier »
+    # relu sur la carte, composition (les scènes au hasard de la carte
+    # logicielle) et cadence, sur la carte de l'hôte.
     cargo run --release -p opale-banc --locked -- tout
     # La première image de Silex, rendue ici : la référence de sa capture.
     cargo run --release -p opale-banc --locked -- premiere

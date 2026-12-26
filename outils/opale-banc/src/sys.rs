@@ -183,6 +183,11 @@ impl Mapping {
         Ok(mapping)
     }
 
+    /// Octets projetés.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
     /// Chasse ces octets des caches du processeur, dans les deux sens : ce
     /// qu'on vient d'écrire part en mémoire, ce qu'on va lire en reviendra.
     ///

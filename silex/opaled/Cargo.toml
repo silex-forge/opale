@@ -24,13 +24,14 @@ essai-bloque = []
 essai-bureau = []
 
 [dependencies]
+opale-memoire = { path = "../memoire" }
 opale-rendu = { path = "../../crates/opale-rendu" }
+opale-scene = { path = "../../crates/opale-scene" }
 opale-silex = { path = "../../crates/opale-silex" }
 opale-venus = { path = "../../crates/opale-venus" }
 opale-vulkan = { path = "../../crates/opale-vulkan" }
 basalte-manifest = { path = "../quartz/target/basalte/lib/manifest" }
 basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
-quartz-fb = { path = "../quartz/crates/quartz-fb" }
 quartz-rt = { path = "../quartz/services/rt" }
 quartz-wire = { path = "../quartz/crates/quartz-wire" }
 

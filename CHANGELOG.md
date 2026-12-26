@@ -1,5 +1,42 @@
 # Journal des versions d'Opale
 
+## 0.13.0 — 2026-12-26 · « La scène confiée »
+
+Sujet sensible (mémoire prêtée par un client, contenu effacé au verrouillage,
+ce que l'écran montre). `opaled` ne dessine plus un bureau d'essai : il reçoit
+la scène et les surfaces de qui tient l'écran.
+
+- **Surfaces** (`OP_SURFACE`, `OP_UPDATE`, `OP_FORGET`) : le client copie les
+  zones changées dans une mémoire de transfert (`OP_TRANSFER`), projetée en
+  lecture seule ; Opale copie d'abord, juge ensuite.
+- **Scène** (`OP_SCENE`) : remplacée d'un bloc ou refusée entière, avec le rang
+  de la couche fautive. Une couche du système reste devant ; une couche ne
+  cite que les surfaces de son propriétaire.
+- **Tout oublier** (`OP_WIPE`), sans fermer la séance : une seule fonction
+  (`Coffre::oublier`) parcourt tout ce qui peut porter un pixel confié —
+  sorties, mémoire de transfert, surfaces, écran, relais, échange, commandes de
+  l'anneau — et ne dit « fait » que si chaque chose l'est ; sinon l'issue nomme
+  ce qui reste et la séance finit. Une projection non retirée, ou une poignée
+  de client non fermée, fait mourir le service.
+- **Le tas d'`opaled` s'efface en rendant** (`opale-memoire`) : aucune copie de
+  passage n'y survit. Une surface oubliée est recouverte avant d'être détruite,
+  une surface neuve est transparente.
+- **Budget** calculé pour l'écran et annoncé à l'ouverture : exactement ce qui
+  peut servir.
+- **Copie surveillée** : une zone longue à copier s'arrête entre deux bandes
+  passé trois secondes, ou si son client meurt, et finit la séance ; la bande
+  commencée va à son terme.
+- **Refus** : tout ce qui se juge sans lire la mémoire prêtée ni demander à la
+  carte est refusé aussitôt, et l'issue d'avant se relit encore. Des octets
+  joints à une demande la font refuser.
+- `opale-banc oubli` : l'oubli relu sur la carte, avant tout autre dessin.
+- **Rien de neuf** : `OP_DRAW` le dit et ne prend aucune sortie.
+- **Une issue se relit** jusqu'à la demande suivante ; un refus dit son motif.
+- **Générations épuisées** : la séance ferme au lieu de recommencer à 1.
+- Le bureau d'essai passe du côté du client (`dictee`), par le même protocole.
+- **Quota d'`opaled`** : 48 Mio, calcul dans le README.
+- Quartz 0.40.2 épinglé.
+
 ## 0.12.4 — 2026-12-26 · « Un clone suffit »
 
 Aucun changement de comportement.

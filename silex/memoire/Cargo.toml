@@ -1,0 +1,20 @@
+[package]
+name = "opale-memoire"
+description = "Accès d'opaled à une mémoire partagée, et tas qui s'efface en rendant ; essayé sur l'hôte et sous Miri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+opale-rendu = { path = "../../crates/opale-rendu" }
+opale-scene = { path = "../../crates/opale-scene" }
+opale-silex = { path = "../../crates/opale-silex" }
+opale-venus = { path = "../../crates/opale-venus" }
+opale-vk = { path = "../../crates/opale-vk" }
+opale-vulkan = { path = "../../crates/opale-vulkan" }
+
+[lints]
+workspace = true

@@ -391,6 +391,23 @@ fn a_reply_larger_than_the_zone_is_refused_before_anything_is_sent() {
     assert_eq!((b.ring.word(b.layout.tail), session.commands()), (0, 0));
 }
 
+/// Les commandes s'effacent une fois lues : on attend l'hôte d'abord, et un
+/// hôte qui ne lit pas refuse l'effacement.
+#[test]
+fn a_scrub_waits_for_the_host_then_leaves_no_command() {
+    let mut b = bench(Host::Late(3));
+    let mut session = Session::open(&mut b, config()).unwrap();
+    session.run(&mut b, &command(0xC0FFEE, 16)).unwrap();
+    session.scrub(&mut b).unwrap();
+    assert!(b.pauses >= 3);
+    let buffer = b.layout.buffer..b.layout.buffer + BUFFER as usize;
+    assert!(b.ring.0[buffer].iter().all(|byte| *byte == 0));
+    let mut b = bench(Host::Asleep);
+    let mut session = Session::open(&mut b, config()).unwrap();
+    session.run(&mut b, &command(0xC0FFEE, 16)).unwrap();
+    assert_eq!(session.scrub(&mut b), Err(SessionError::Timeout));
+}
+
 #[test]
 fn a_host_that_never_executes_times_out_by_the_injected_clock() {
     let mut b = bench(Host::Asleep);

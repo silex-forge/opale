@@ -13,6 +13,9 @@
     clippy::cast_possible_truncation
 )]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use opale_rendu::{Carte, CarteError, RenduError, Tirage, render};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 use opale_vk::*;
@@ -1354,7 +1357,7 @@ fn a_replacement_the_host_refuses_anywhere_keeps_the_old_surface() {
         opacity: 255,
         opaque: true,
     };
-    let mut refused = 0;
+    let (mut refused, mut uncovered) = (0, 0);
     for rank in 0..40 {
         let mut host = Docile::new();
         let mut carte = open(&mut host);
@@ -1366,7 +1369,12 @@ fn a_replacement_the_host_refuses_anywhere_keeps_the_old_surface() {
         let outcome = carte.upload(SurfaceId::system(1), 16, 16, &[0xFF00_00FF; 256]);
         let failed = carte.transport().failed == 1;
         disarm(&mut carte);
-        if failed {
+        if failed && outcome.is_ok() {
+            // La nouvelle est en place, l'ancienne n'a pas été recouverte.
+            assert!(!carte.sound(), "rang {rank}");
+            assert_eq!(carte.surface(SurfaceId::system(1)), Some((16, 16)));
+            uncovered += 1;
+        } else if failed {
             refused += 1;
             assert_eq!(outcome, Err(CarteError::Device), "rang {rank}");
             assert_eq!(
@@ -1394,6 +1402,7 @@ fn a_replacement_the_host_refuses_anywhere_keeps_the_old_surface() {
             .unwrap_or_else(|e| panic!("rang {rank} : {e:?}"));
     }
     assert!(refused >= 6, "{refused} refus");
+    assert!(uncovered >= 3, "{uncovered} oublis refusés");
 }
 
 #[test]
@@ -1744,4 +1753,178 @@ fn an_output_still_being_read_is_never_written() {
     show(&mut carte, &mut scene);
     assert_eq!(carte.output(), Some(0x101));
     carte.close().unwrap();
+}
+
+/// Les zones d'une copie du transfert vers une image : l'image, et sa zone.
+fn filled(command: &[u8]) -> (u64, Rect) {
+    let image = u64::from(word(command, 6)) | u64::from(word(command, 7)) << 32;
+    let zone = &command[command.len() - 56..];
+    let at = |i| word(zone, i);
+    (
+        image,
+        Rect::new(at(8).cast_signed(), at(9).cast_signed(), at(11), at(12)),
+    )
+}
+
+#[test]
+fn a_wipe_covers_every_image_the_card_holds_before_giving_it_back() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.open_outputs(2).unwrap();
+    let held = carte.used();
+    let mut scene = scene();
+    carte.upload(sid(1), 8, 8, &[7; 64]).unwrap();
+    carte.upload(SurfaceId::system(2), 8, 8, &[7; 64]).unwrap();
+    show(&mut carte, &mut scene);
+    // Une sortie encore lue : rien ne part.
+    let since = carte.transport().log.len();
+    assert_eq!(carte.wipe(), Err(CarteError::Sequence));
+    assert_eq!(carte.transport().log.len(), since);
+    for resource in [0x101, 0x102] {
+        assert!(carte.release_output(resource));
+    }
+    let mapped = carte.transport().mapped.clone();
+    let dirty = |memory: &Rc<RefCell<Vec<u8>>>| memory.borrow().contains(&7);
+    assert!(mapped.iter().any(dirty), "l'échange porte des pixels");
+    carte.wipe().unwrap();
+    assert!(!mapped.iter().any(dirty), "l'échange est effacé");
+    assert_eq!(carte.used(), held, "surfaces rendues");
+    assert_eq!((carte.surface(sid(1)), carte.output()), (None, None));
+    let whole = Rect::new(0, 0, 32, 32);
+    let copies: Vec<(u64, Rect)> = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT, since)
+        .iter()
+        .map(|c| filled(c))
+        .collect();
+    let surface = Rect::new(0, 0, 8, 8);
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|(_, zone)| *zone == surface));
+    assert_ne!(copies[0].0, copies[1].0);
+    let outputs: Vec<_> = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdCopyImageToBuffer_EXT, since)
+        .iter()
+        .map(|c| copied(c))
+        .collect();
+    assert_eq!(outputs.len(), 2);
+    assert_ne!(outputs[0].0, outputs[1].0);
+    assert!(outputs.iter().all(|(_, zones)| zones == &[(0, 64, whole)]));
+    let count =
+        |carte: &mut CarteVulkan<&mut Docile>, kind| carte.transport().of(kind, since).len();
+    // Le relais et l'écran, chacun une fois, tout entiers et en noir.
+    let targets = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCreateFramebuffer_EXT, 0)
+        .iter()
+        .map(|c| c[c.len() - 8..].to_vec())
+        .collect::<Vec<_>>();
+    assert_eq!(targets.len(), 2);
+    let passes = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdBeginRenderPass_EXT, since);
+    assert_eq!(passes.len(), 2);
+    for target in &targets {
+        let into = |pass: &&&[u8]| pass.windows(8).any(|w| w == target);
+        assert_eq!(passes.iter().filter(into).count(), 1, "une passe chacun");
+    }
+    let painted = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdPushConstants_EXT, since);
+    assert_eq!(painted.len(), 2);
+    let black: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0]
+        .iter()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    let quad: Vec<u8> = [-1.0_f32, -1.0, 2.0, 2.0]
+        .iter()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+    for block in &painted {
+        assert!(block.windows(16).any(|w| w == black), "noir opaque");
+        assert!(block.windows(16).any(|w| w == quad), "tout l'écran");
+    }
+    // Les commandes, effacées une fois, après la dernière.
+    let log = carte.transport().log.len();
+    assert_eq!(carte.transport().scrubs, [log]);
+    // Et deux images détruites, une fois finies.
+    assert_eq!(count(&mut carte, VK_COMMAND_TYPE_vkDestroyImage_EXT), 2);
+    // Une image ensuite refait toute sa sortie.
+    carte.blank(sid(1), 8, 8).unwrap();
+    carte.blank(SurfaceId::system(2), 8, 8).unwrap();
+    scene.repaint();
+    let since = show(&mut carte, &mut scene);
+    assert_eq!(last_copy(&mut carte, since).1, [(0, 64, whole)]);
+    carte.close().unwrap();
+}
+
+/// Une surface oubliée est recouverte avant d'être rendue à l'hôte.
+#[test]
+fn a_forgotten_surface_is_covered_before_it_is_destroyed() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.upload(sid(1), 8, 8, &[7; 64]).unwrap();
+    let mapped = carte.transport().mapped.clone();
+    let since = carte.transport().log.len();
+    carte.forget(sid(1));
+    assert!(mapped.iter().all(|m| !m.borrow().contains(&7)));
+    let covers = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT, since);
+    assert_eq!(covers.len(), 1);
+    assert_eq!(filled(covers[0]).1, Rect::new(0, 0, 8, 8));
+    let kinds: Vec<u32> = carte.transport().log[since..]
+        .iter()
+        .map(|c| word(c, 0))
+        .collect();
+    let at = |kind: i32| kinds.iter().position(|k| *k == kind.cast_unsigned());
+    assert!(
+        at(VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT) < at(VK_COMMAND_TYPE_vkDestroyImage_EXT)
+    );
+}
+
+/// Un oubli que l'hôte refuse se voit : la surface n'est pas dite recouverte.
+#[test]
+fn a_forget_refused_leaves_the_card_unsound() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.upload(sid(1), 8, 8, &[7; 64]).unwrap();
+    assert!(carte.sound());
+    arm(&mut carte, 0);
+    carte.forget(sid(1));
+    disarm(&mut carte);
+    assert!(!carte.sound());
+}
+
+/// Des commandes qui ne s'effacent pas : l'oubli n'est pas dit fait.
+#[test]
+fn commands_left_in_the_ring_refuse_the_wipe() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.transport().scrub_answer = Err(opale_vulkan::TransportError::Memory);
+    assert!(carte.wipe().is_err());
+    assert_eq!(carte.wipe(), Err(CarteError::Lost));
+}
+
+/// Refusé en route, l'effacement n'est jamais dit fait, et rien n'est
+/// oublié de ce qui reste à détruire.
+#[test]
+fn a_wipe_refused_anywhere_is_not_said_done() {
+    for rank in 0..128 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.open_outputs(1).unwrap();
+        carte.upload(sid(1), 8, 8, &[7; 64]).unwrap();
+        arm(&mut carte, rank);
+        let refused = carte.wipe().is_err();
+        disarm(&mut carte);
+        if !refused {
+            assert!(rank >= 4, "pas refusé au rang {rank}");
+            return;
+        }
+        if !carte.lost() {
+            carte.close().unwrap();
+        }
+    }
+    panic!("l'effacement échoue sans fin");
 }

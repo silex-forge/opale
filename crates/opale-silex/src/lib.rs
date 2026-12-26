@@ -24,7 +24,10 @@ extern crate alloc;
 
 pub mod bureau;
 pub mod cloture;
+pub mod coffre;
+pub mod confiee;
 pub mod delai;
+pub mod dictee;
 pub mod garde;
 pub mod image;
 pub mod porteur;

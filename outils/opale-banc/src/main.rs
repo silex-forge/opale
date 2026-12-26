@@ -20,6 +20,7 @@
 mod anneau;
 mod cadence;
 mod composition;
+mod oubli;
 mod serveur;
 mod sys;
 mod triangle;
@@ -264,6 +265,20 @@ fn bureau(dir: &Path) -> vtest::Result<bool> {
     Ok(same)
 }
 
+/// « Tout oublier » : ce que la carte porte avant et juste après.
+fn oubli(dir: &Path) -> vtest::Result<bool> {
+    println!("opale-banc oubli");
+    let (mut serveur, mut session) = open(dir, venus::RING_BUFFER, false)?;
+    let faults = oubli::run(&mut session).map_err(|e| diagnose(&mut serveur, e))?;
+    for fault in &faults {
+        println!("ÉCHEC : {fault}");
+    }
+    if faults.is_empty() {
+        println!("RÉUSSI : sorties, écran, relais, anneau et surfaces ne portent plus rien.");
+    }
+    Ok(faults.is_empty())
+}
+
 /// La première image de Silex, rendue ici par la carte de la machine :
 /// la référence à laquelle la capture de l'écran de Silex est comparée.
 fn premiere(dir: &Path) -> vtest::Result<bool> {
@@ -431,12 +446,14 @@ fn main() -> ExitCode {
         "cadence" => cadence(&dir),
         "premiere" => premiere(&dir),
         "bureau" => bureau(&dir),
-        "tout" => {
-            (|| Ok(triangle(&dir)? & anneau(&dir)? & composition(&dir, scenes)? & cadence(&dir)?))()
-        }
+        "oubli" => oubli(&dir),
+        "tout" => (|| {
+            let first = triangle(&dir)? & anneau(&dir)? & oubli(&dir)?;
+            Ok(first & composition(&dir, scenes)? & cadence(&dir)?)
+        })(),
         _ => {
             eprintln!(
-                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | premiere | bureau | tout"
+                "usage : opale-banc triangle | composition [scènes] | anneau | cadence | premiere | bureau | oubli | tout"
             );
             return ExitCode::from(2);
         }

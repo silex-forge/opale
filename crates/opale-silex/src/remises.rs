@@ -103,6 +103,22 @@ impl Remises {
         }
     }
 
+    /// Ce qui a changé depuis la dernière image montrée.
+    #[must_use]
+    pub const fn missed(&self) -> Rect {
+        self.missed
+    }
+
+    /// Tout est oublié : plus aucune image n'est dehors. Rend les sorties à
+    /// reprendre, et la plus petite génération à venir, s'il en reste ;
+    /// aucune d'avant ne vaut plus.
+    pub fn vider(&mut self) -> ([Option<u32>; MAX_OUTPUTS], Option<u32>) {
+        let out = core::mem::replace(&mut self.out, [None; MAX_OUTPUTS]);
+        self.missed = Rect::new(0, 0, 0, 0);
+        let next = self.last.checked_add(1);
+        (out.map(|slot| slot.map(|out| out.resource)), next)
+    }
+
     /// L'image de cette génération a eu cette issue. Rend sa sortie, à
     /// réécrire ; rien si elle n'est pas dehors.
     pub fn regler(&mut self, generation: u32, issue: Issue) -> Option<u32> {
@@ -111,16 +127,16 @@ impl Remises {
         let out = slot.take()?;
         if issue == Issue::Montree {
             // Vrai aussi d'une image dite après une plus récente : ce qui l'a
-            // suivie contient ce qui a suivi l'autre. Les générations, qui
-            // rebouclent, n'ont donc pas à se comparer.
+            // suivie contient ce qui a suivi l'autre. Les générations n'ont donc
+            // pas à se comparer.
             self.missed = out.after;
         }
         Some(out.resource)
     }
 
     /// L'image de `zone` est dans la sortie `resource`. Rien si cette sortie
-    /// est déjà dehors, ou si aucune place ne reste : une sortie ne porte pas
-    /// deux générations.
+    /// est déjà dehors, si aucune place ne reste (une sortie ne porte pas
+    /// deux générations), ou à bout de générations : la séance finit.
     pub fn remettre(&mut self, resource: u32, zone: Rect) -> Option<Remise> {
         let mut known = self.out.iter().flatten();
         if !self.place() || known.any(|out| out.resource == resource) {
@@ -130,7 +146,8 @@ impl Remises {
         for out in self.out.iter_mut().flatten() {
             out.after = out.after.union(&zone);
         }
-        let generation = self.last.checked_add(1).unwrap_or(1);
+        // À bout de nombres, la séance finit : une génération ne ressert pas.
+        let generation = self.last.checked_add(1)?;
         *self.out.iter_mut().find(|slot| slot.is_none())? = Some(Dehors {
             generation,
             resource,

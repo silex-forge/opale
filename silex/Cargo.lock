@@ -40,12 +40,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "opale-memoire"
+version = "0.13.0"
+dependencies = [
+ "opale-rendu",
+ "opale-scene",
+ "opale-silex",
+ "opale-venus",
+ "opale-vk",
+ "opale-vulkan",
+]
+
+[[package]]
 name = "opale-nuanceur"
-version = "0.12.4"
+version = "0.13.0"
 
 [[package]]
 name = "opale-presente"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "basalte-sys",
  "opale-rendu",
@@ -57,18 +69,18 @@ dependencies = [
 
 [[package]]
 name = "opale-rendu"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "opale-scene",
 ]
 
 [[package]]
 name = "opale-scene"
-version = "0.12.4"
+version = "0.13.0"
 
 [[package]]
 name = "opale-silex"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "opale-rendu",
  "opale-scene",
@@ -78,18 +90,18 @@ dependencies = [
 
 [[package]]
 name = "opale-venus"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "opale-vk",
 ]
 
 [[package]]
 name = "opale-vk"
-version = "0.12.4"
+version = "0.13.0"
 
 [[package]]
 name = "opale-vulkan"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "opale-nuanceur",
  "opale-rendu",
@@ -100,34 +112,35 @@ dependencies = [
 
 [[package]]
 name = "opaled"
-version = "0.12.4"
+version = "0.13.0"
 dependencies = [
  "basalte-manifest",
  "basalte-sys",
+ "opale-memoire",
  "opale-rendu",
+ "opale-scene",
  "opale-silex",
  "opale-venus",
  "opale-vulkan",
- "quartz-fb",
  "quartz-rt",
  "quartz-wire",
 ]
 
 [[package]]
 name = "quartz-fb"
-version = "0.40.0"
+version = "0.40.2"
 
 [[package]]
 name = "quartz-hid"
-version = "0.40.0"
+version = "0.40.2"
 
 [[package]]
 name = "quartz-pci"
-version = "0.40.0"
+version = "0.40.2"
 
 [[package]]
 name = "quartz-rt"
-version = "0.40.0"
+version = "0.40.2"
 dependencies = [
  "basalte-abi",
  "basalte-acpi",
@@ -140,14 +153,14 @@ dependencies = [
 
 [[package]]
 name = "quartz-virtio"
-version = "0.40.0"
+version = "0.40.2"
 dependencies = [
  "quartz-pci",
 ]
 
 [[package]]
 name = "quartz-wire"
-version = "0.40.0"
+version = "0.40.2"
 dependencies = [
  "quartz-fb",
  "quartz-hid",

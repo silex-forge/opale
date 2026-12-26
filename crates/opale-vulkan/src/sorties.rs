@@ -161,6 +161,26 @@ impl<T: Transport> CarteVulkan<T> {
         found.map(|output| output.lent = false).is_some()
     }
 
+    /// Toutes les sorties sont-elles rendues ?
+    pub(super) fn outputs_back(&self) -> bool {
+        self.outputs.iter().all(|output| !output.lent)
+    }
+
+    /// Enregistre la copie de tout l'écran, qui vient d'être noirci, dans
+    /// chaque sortie. Aucune ne porte plus d'image : la prochaine les
+    /// refait en entier.
+    pub(super) fn blacken_outputs(&mut self) -> Result<(), Erreur> {
+        let whole = Rect::new(0, 0, self.width, self.height);
+        let region = region(&whole, self.stride()).ok_or(bounds("zone d'une sortie"))?;
+        self.late(whole);
+        self.current = None;
+        let buffers: Vec<VkBuffer> = self.outputs.iter().map(|o| o.buffer).collect();
+        for buffer in buffers {
+            self.copy_out(self.screen, buffer, &[region])?;
+        }
+        Ok(())
+    }
+
     /// Cette zone de l'écran va changer : toutes les sorties l'ont à refaire.
     pub(super) fn late(&mut self, zone: Rect) {
         for output in &mut self.outputs {
@@ -183,7 +203,7 @@ impl<T: Transport> CarteVulkan<T> {
             .map(|zone| region(zone, stride))
             .collect::<Option<Vec<_>>>()
             .ok_or(bounds("zone d'une sortie"))?;
-        self.copy_out(buffer, &regions)?;
+        self.copy_out(self.screen, buffer, &regions)?;
         Ok(Some(next))
     }
 

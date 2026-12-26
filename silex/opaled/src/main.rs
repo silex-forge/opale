@@ -36,9 +36,11 @@ use basalte_sys::{
     Error, Rights, clock_now, handle_close, handle_duplicate, handle_info, memory_create,
     message_info, process_exit, receive, reply, thread_yield,
 };
+use opale_memoire::Effacant;
 #[cfg(not(feature = "essai-bloque"))]
 use opale_silex::cloture::tenir;
 use opale_silex::cloture::{Bilan, Bonjour, Sessions};
+use opale_silex::coffre::{Transfert as _, derniere, refus};
 use opale_silex::delai::Delai;
 use opale_silex::garde::{REFUS, repos};
 use opale_silex::image::{self, Seance};
@@ -54,9 +56,10 @@ use quartz_wire::accel::{
 };
 use quartz_wire::{Call, Words};
 
-/// Le tas : 32 Mio au plus (une image relue de 1280 × 800 en prend 4).
+/// Le tas : 32 Mio au plus (une image relue de 1280 × 800 en prend 4). Tout
+/// bloc rendu est mis à zéro : aucune copie des pixels d'un client n'y reste.
 #[global_allocator]
-static HEAP: ProcessHeap<{ heap_words(32 << 20) }> = ProcessHeap::new();
+static HEAP: Effacant<ProcessHeap<{ heap_words(32 << 20) }>> = Effacant(ProcessHeap::new());
 
 /// Poignées du manifeste, dans l'ordre de `caps` (à partir de 2).
 const ENDPOINT: u64 = 2;
@@ -66,6 +69,8 @@ const GPU: u64 = 3;
 const CALL_NS: u64 = 2_000_000_000;
 /// Attente de l'issue d'une demande au pilote, au plus.
 const RESULT_NS: u64 = 5_000_000_000;
+/// Avant de mourir, le temps de rendre une dernière issue.
+const LAST_NS: u64 = 5_000_000_000;
 /// Tampon d'échange avec la carte, et budget de mémoire de la carte.
 const STAGING: usize = 8 << 20;
 const BUDGET: u64 = 64 << 20;
@@ -348,6 +353,37 @@ fn render(gpu: &mut Gpu, width: u32, height: u32, out: &mut Partage) -> Words {
     }
 }
 
+/// Une projection d'un client reste peut-être ici, et seule la fin du
+/// processus l'ôte à coup sûr. L'issue est d'abord rendue à qui l'attend,
+/// s'il la demande dans les cinq secondes ; toute autre demande reçoit
+/// « occupé » ([`derniere`]).
+fn leave(gpu: &mut Gpu, outcome: Option<(u64, Words)>) -> ! {
+    say(b"opaled: FAILED a client memory may still be mapped, leaving\n");
+    let deadline = now().and_then(|now| now.checked_add(LAST_NS));
+    while let (Some(outcome), Some(deadline)) = (outcome, deadline) {
+        // Le noyau livre un appel déjà en file même après l'échéance : sans
+        // regarder l'heure, des appels sans fin retarderaient cette mort.
+        if now().is_none_or(|now| now >= deadline) {
+            break;
+        }
+        gpu.buffer.accept(1);
+        let Ok(message) = receive(ENDPOINT, deadline) else {
+            break;
+        };
+        let call = Call::from_info(message.label, message.info, message.words);
+        if call.handles != 0 {
+            let _ = handle_close(gpu.buffer.received());
+        }
+        let joined = (call.handles, u64::from(call.bytes));
+        let (words, last) = derniere(outcome, call.caller, (call.label, call.words), joined);
+        answer(words);
+        if last {
+            break;
+        }
+    }
+    process_exit(1)
+}
+
 fn paint(gpu: &mut Gpu, width: u32, height: u32, out: &mut Partage) -> Words {
     let Some(mut porteur) = ring(gpu) else {
         return DEVICE;
@@ -438,8 +474,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         seen: None,
     };
     say(b"opaled: ready\n");
-    // L'issue de la dernière demande et qui l'a faite, tant qu'elle n'est
-    // pas prise.
+    // L'issue de la dernière demande, et qui l'a faite.
     let mut outcome: Option<(u64, Words)> = None;
     let mut refused = 0_u8;
     loop {
@@ -461,8 +496,17 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         refused = 0;
         let call = Call::from_info(message.label, message.info, message.words);
         let handle = (call.handles != 0).then(|| gpu.buffer.received());
+        let faute = refus(image::faute(call.label, call.words, false));
+        if call.bytes != 0 {
+            if let Some(handle) = handle {
+                partage::fermer(handle);
+            }
+            answer(faute);
+            continue;
+        }
         if image::result(call.label, call.words, call.handles) {
-            let own = outcome.take_if(|(owner, _)| *owner == call.caller);
+            // Elle se relit, jusqu'à la prochaine demande prise.
+            let own = outcome.filter(|(owner, _)| *owner == call.caller);
             answer(own.map_or([image::STATUS_BAD_REQUEST, 0, 0, 0], |(_, words)| words));
             // L'image est chez qui tient l'écran, et il la présente.
             #[cfg(feature = "essai-bloque")]
@@ -477,17 +521,18 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
             continue;
         }
         let Some(handle) = handle else {
-            answer([image::STATUS_BAD_REQUEST, 0, 0, 0]);
+            answer(faute);
             continue;
         };
         if let Some(Seance::Open(width, height)) =
             image::seance(call.label, call.words, call.handles)
         {
             let Some(asked) = seance::Demande::new(call.caller, handle, (width, height)) else {
-                answer([image::STATUS_BAD_REQUEST, 0, 0, 0]);
+                answer(refus(image::MOTIF_MEMOIRE));
                 continue;
             };
             answer([image::STATUS_PENDING, 0, 0, 0]);
+            outcome = None;
             // Une séance peut finir remplacée par une autre.
             let mut next = Some(asked);
             while let Some(asked) = next.take() {
@@ -495,6 +540,9 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
                 let end = seance::run(&mut gpu, asked);
                 outcome = end.outcome.map(|words| (owner, words));
                 next = end.next;
+                if end.condamne {
+                    leave(&mut gpu, outcome);
+                }
             }
             continue;
         }
@@ -502,8 +550,12 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         let size = match image::frame(call.label, call.words, call.handles, bytes) {
             Ok(size) => size,
             Err(status) => {
-                let _ = handle_close(handle);
-                answer([status, 0, 0, 0]);
+                partage::fermer(handle);
+                answer(if status == image::STATUS_BAD_REQUEST {
+                    faute
+                } else {
+                    [status, 0, 0, 0]
+                });
                 continue;
             }
         };
@@ -512,10 +564,15 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
             .div_ceil(4096)
             .saturating_mul(4096);
         let Some(mut out) = Partage::map(handle, wanted, false, false) else {
-            answer([image::STATUS_BAD_REQUEST, 0, 0, 0]);
+            answer(refus(image::MOTIF_MEMOIRE));
             continue;
         };
         answer([image::STATUS_PENDING, 0, 0, 0]);
         outcome = Some((call.caller, render(&mut gpu, size.0, size.1, &mut out)));
+        // Projetée en écriture chez son client : même règle qu'un transfert.
+        if !out.retirer() {
+            let left = [image::STATUS_DEVICE, image::RESTE_PROJECTION, 0, 0];
+            leave(&mut gpu, Some((call.caller, left)));
+        }
     }
 }

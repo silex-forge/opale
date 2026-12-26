@@ -45,6 +45,9 @@ const PAGE: u64 = 4096;
 /// Où l'image de balayage et l'image rendue sont projetées.
 const SCANOUT_VA: u64 = 300 << 30;
 const FRAME_VA: u64 = 301 << 30;
+/// Où la mémoire de transfert est projetée.
+#[cfg(feature = "essai-bureau")]
+const LINK_VA: u64 = 302 << 30;
 /// Délai d'un appel au pilote, de l'attente de l'écran, et du rendu.
 const CALL_NS: u64 = 5_000_000_000;
 const SCREEN_NS: u64 = 20_000_000_000;

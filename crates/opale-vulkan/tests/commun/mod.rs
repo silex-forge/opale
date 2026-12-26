@@ -6,6 +6,9 @@
 // partie ; les graines de bruit sont tronquées exprès.
 #![allow(dead_code, unreachable_pub, clippy::cast_possible_truncation)]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use opale_venus::ring::Shared;
 use opale_vk::*;
 use opale_vulkan::{Transport, TransportError};
@@ -37,7 +40,8 @@ pub fn word(bytes: &[u8], index: usize) -> u32 {
     u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
 }
 
-pub struct Memory(pub Vec<u8>);
+/// Une mémoire projetée, que l'hôte d'essai voit aussi.
+pub struct Memory(pub Rc<RefCell<Vec<u8>>>);
 
 impl Shared for Memory {
     fn load(&self, _: usize) -> Option<u32> {
@@ -48,12 +52,14 @@ impl Shared for Memory {
     }
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Option<()> {
         self.0
+            .borrow_mut()
             .get_mut(offset..offset.checked_add(bytes.len())?)?
             .copy_from_slice(bytes);
         Some(())
     }
     fn read(&self, offset: usize, out: &mut [u8]) -> Option<()> {
-        out.copy_from_slice(self.0.get(offset..offset.checked_add(out.len())?)?);
+        let held = self.0.borrow();
+        out.copy_from_slice(held.get(offset..offset.checked_add(out.len())?)?);
         Some(())
     }
 }
@@ -137,6 +143,11 @@ pub struct Docile {
     /// L'horloge ne bouge pas pendant les pauses ; pauses comptées.
     pub frozen: bool,
     pub waits: u64,
+    /// Rang du journal à chaque effacement des commandes, et sa réponse.
+    pub scrubs: Vec<usize>,
+    pub scrub_answer: Result<(), TransportError>,
+    /// Les mémoires projetées, dans l'ordre.
+    pub mapped: Vec<Rc<RefCell<Vec<u8>>>>,
     /// Ce que l'hôte annonce de plus que demandé pour un tampon.
     pub buffer_extra: u64,
     /// Octets que l'hôte annonce en moins pour chaque tampon.
@@ -207,6 +218,9 @@ impl Docile {
             stuck: false,
             frozen: false,
             waits: 0,
+            mapped: Vec::new(),
+            scrubs: Vec::new(),
+            scrub_answer: Ok(()),
             buffer_extra: 0,
             buffer_missing: 0,
             exported: Vec::new(),
@@ -745,7 +759,9 @@ impl Transport for Docile {
             self.timed_out = true;
             return Err(TransportError::Timeout);
         }
-        Ok(Memory(vec![0; usize::try_from(size).unwrap()]))
+        let bytes = Rc::new(RefCell::new(vec![0; usize::try_from(size).unwrap()]));
+        self.mapped.push(Rc::clone(&bytes));
+        Ok(Memory(bytes))
     }
     fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
         self.map(memory, size)?;
@@ -759,6 +775,10 @@ impl Transport for Docile {
     }
     fn now(&mut self) -> u64 {
         self.clock
+    }
+    fn scrub(&mut self) -> Result<(), TransportError> {
+        self.scrubs.push(self.log.len());
+        self.scrub_answer
     }
     fn wait(&mut self, micros: u32) {
         self.waits += 1;

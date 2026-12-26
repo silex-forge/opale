@@ -206,6 +206,14 @@ pub trait Carte {
         height: u32,
         pixels: &[u32],
     ) -> Result<(), CarteError>;
+    /// Donne ou remplace une surface par une surface transparente de cette
+    /// taille : rien de ce que la mémoire de la carte portait n'y paraît.
+    fn blank(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<(), CarteError>;
+    /// Oublie toutes les surfaces et efface tout ce qui en a porté les
+    /// pixels : elles, l'écran, les images de travail, l'échange et les
+    /// sorties, toutes rendues. Une erreur ne laisse que la fermeture : ce
+    /// qui est effacé n'est plus connu.
+    fn wipe(&mut self) -> Result<(), CarteError>;
     /// Remplace une zone d'une surface connue : `rect` est dans le repère de
     /// la surface, `pixels` en donne les lignes.
     fn update(&mut self, id: SurfaceId, rect: Rect, pixels: &[u32]) -> Result<(), CarteError>;
@@ -690,6 +698,27 @@ impl Carte for FausseCarte {
                 pixels: pixels.to_vec(),
             },
         );
+        Ok(())
+    }
+
+    fn blank(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<(), CarteError> {
+        let count = area(width, height)?;
+        // Jugé avant d'allouer quoi que ce soit.
+        if bytes(count) > self.budget {
+            return Err(CarteError::Budget);
+        }
+        self.upload(id, width, height, &alloc::vec![0; count])
+    }
+
+    fn wipe(&mut self) -> Result<(), CarteError> {
+        if self.pass.is_some() {
+            return Err(CarteError::Sequence);
+        }
+        for texture in core::mem::take(&mut self.textures).into_values() {
+            self.used = self.used.saturating_sub(bytes(texture.pixels.len()));
+        }
+        self.system_used = 0;
+        self.pixels.fill(0);
         Ok(())
     }
 

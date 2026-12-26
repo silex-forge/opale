@@ -5,13 +5,13 @@
 # Basalte : `outils/quartz.sh` le pose, à la révision de `quartz.rev`.
 [workspace]
 resolver = "3"
-members = ["opaled", "presente"]
+members = ["memoire", "opaled", "presente"]
 # Le lien vers Quartz est sous ce dossier : ses crates gardent leur propre
 # espace de travail.
 exclude = ["quartz"]
 
 [workspace.package]
-version = "0.12.4"
+version = "0.13.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"

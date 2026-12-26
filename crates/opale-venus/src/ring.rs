@@ -228,6 +228,25 @@ impl Ring {
         self.tail.wrapping_sub(seqno) >= self.pending()
     }
 
+    /// Efface les commandes déjà lues : elles restent sinon dans le tampon
+    /// jusqu'à ce que d'autres les recouvrent. L'hôte ne lit qu'entre `head`
+    /// et `tail` : rien ne doit l'attendre ([`RingError::Busy`]).
+    pub fn scrub(&mut self, memory: &mut impl Shared) -> Result<(), RingError> {
+        const ZEROS: [u8; 256] = [0; 256];
+        self.observe(memory)?;
+        if self.pending() != 0 {
+            return Err(RingError::Busy);
+        }
+        // Le tampon est une puissance de deux, d'au moins MIN_BUFFER octets :
+        // un nombre entier de blocs.
+        for at in (self.layout.buffer..self.layout.extra).step_by(ZEROS.len()) {
+            if memory.write(at, &ZEROS).is_none() {
+                return Err(self.lose(RingError::Memory));
+            }
+        }
+        Ok(())
+    }
+
     /// Écrit une commande et avance `tail`.
     pub fn submit(
         &mut self,
@@ -382,6 +401,31 @@ mod tests {
         ring.observe(&memory).unwrap();
         assert!(ring.done(8));
         assert_eq!(ring.pending(), 0);
+    }
+
+    #[test]
+    fn a_scrubbed_ring_keeps_no_command_and_goes_on() {
+        let (mut ring, mut memory, layout) = ring();
+        ring.submit(&mut memory, &[7; 2048]).unwrap();
+        // L'hôte n'a pas tout lu : rien n'est touché.
+        memory.host(layout.head, 2044);
+        assert_eq!(ring.scrub(&mut memory), Err(RingError::Busy));
+        assert_eq!(memory.0[layout.buffer + 2047], 7);
+        memory.host(layout.head, 2048);
+        ring.scrub(&mut memory).unwrap();
+        assert!(
+            memory.0[layout.buffer..layout.extra]
+                .iter()
+                .all(|b| *b == 0)
+        );
+        assert_eq!(&memory.0[layout.extra..], [0xAA; 4]);
+        assert_eq!(memory.load(layout.tail), Some(2048));
+        assert_eq!(ring.submit(&mut memory, &[1; 4]).unwrap().seqno, 2052);
+        // Une mémoire qui manque perd l'anneau.
+        memory.host(layout.head, 2052);
+        memory.0.truncate(layout.extra - 1);
+        assert_eq!(ring.scrub(&mut memory), Err(RingError::Memory));
+        assert_eq!(ring.observe(&memory), Err(RingError::Memory));
     }
 
     #[test]

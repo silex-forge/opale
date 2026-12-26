@@ -112,6 +112,9 @@ impl Transport for Fake {
         self.next += 1;
         Ok(u32::try_from(self.next & 1).unwrap())
     }
+    fn scrub(&mut self) -> Result<(), TransportError> {
+        self.tick()
+    }
     fn wait(&mut self, _: u32) {
         self.waits += 1;
         assert!(self.waits < 1_000_000, "attente sans fin");
@@ -123,6 +126,12 @@ impl Transport for Fake {
 
 /// La vie ordinaire d'une carte, de l'ouverture à la fermeture ; s'arrête
 /// à la première erreur.
+/// Un oubli refusé ne se dit pas autrement : la carte s'arrête là.
+fn sound(carte: &CarteVulkan<&mut Docile>) -> Result<(), String> {
+    let kept = carte.sound().then_some(());
+    kept.ok_or_else(|| "surface pas recouverte".into())
+}
+
 fn life(host: &mut Docile) -> Result<(), String> {
     let text = |e: CarteError| format!("{e:?}");
     let mut carte =
@@ -164,10 +173,12 @@ fn life(host: &mut Docile) -> Result<(), String> {
             carte
                 .upload(sid(1), 16, 16, &[0xFF00_FF00; 256])
                 .map_err(text)?;
+            sound(&carte)?;
         }
     }
     carte.pixels().map_err(|e| format!("{e:?}"))?;
     carte.forget(sid(1));
+    sound(&carte)?;
     carte.close().map_err(|e| format!("{e:?}"))?;
     Ok(())
 }

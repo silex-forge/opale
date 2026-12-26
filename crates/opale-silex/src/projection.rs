@@ -1,6 +1,6 @@
 //! Où les mémoires partagées sont projetées, et comment elles se retirent.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Pages qu'une plage peut compter, au plus : ce qu'un mot dit avec son
 /// début.
@@ -9,6 +9,8 @@ const MOST: u64 = (1 << BITS) - 1;
 const BITS: u32 = 28;
 /// Plages rendues, retenues au plus.
 const FREE: usize = 32;
+/// Plages au retrait non confirmé, retenues au plus.
+const RESTES: usize = 8;
 const PAGE: u64 = 4096;
 
 /// Retire les `pages` pages projetées à `va`. Un appel du noyau peut n'en
@@ -38,7 +40,8 @@ pub fn retirer<E>(va: u64, pages: u64, mut unmap: impl FnMut(u64, u64) -> Result
 ///
 /// Un appel refusé n'a rien laissé derrière lui : Basalte retire lui-même ce
 /// qu'il avait projeté. Ceux d'avant sont retirés par `unmap`, et la plage est
-/// rendue ; si ce retrait n'est pas sûr, elle ne ressert pas.
+/// rendue ; si ce retrait n'est pas confirmé, elle reste à l'inventaire
+/// ([`Plages::purger`]).
 pub fn projeter<E>(
     plages: &Plages,
     pages: u64,
@@ -58,6 +61,8 @@ pub fn projeter<E>(
         if map(at, done, count).is_err() {
             if retirer(va, done, unmap) {
                 plages.rendre(va, span);
+            } else {
+                plages.garder(va, span);
             }
             return None;
         }
@@ -66,9 +71,53 @@ pub fn projeter<E>(
     Some(va)
 }
 
+/// Une projection tenue : ses pages et leur page de garde. Elle se retire
+/// **en le disant** ([`Projection::fermer`]).
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "une projection oubliée reste en place"]
+pub struct Projection {
+    va: u64,
+    pages: u64,
+}
+
+impl Projection {
+    /// Projette `pages` pages : voir [`projeter`].
+    pub fn ouvrir<E>(
+        plages: &Plages,
+        pages: u64,
+        most: u64,
+        map: impl FnMut(u64, u64, u64) -> Result<(), E>,
+        unmap: impl FnMut(u64, u64) -> Result<u64, E>,
+    ) -> Option<Self> {
+        projeter(plages, pages, most, map, unmap).map(|va| Self { va, pages })
+    }
+
+    /// Son adresse.
+    #[must_use]
+    pub const fn va(&self) -> u64 {
+        self.va
+    }
+
+    /// La retire ; vrai seulement si le noyau a dit chacune de ses pages
+    /// traitée : plus aucune n'est alors projetée. Sinon une partie l'est
+    /// peut-être encore : sa plage reste à l'inventaire ([`Plages::purger`]).
+    pub fn fermer<E>(self, plages: &Plages, unmap: impl FnMut(u64, u64) -> Result<u64, E>) -> bool {
+        let Self { va, pages } = self;
+        let gone = retirer(va, pages, unmap);
+        let span = pages.saturating_add(1).saturating_mul(PAGE);
+        if gone {
+            plages.rendre(va, span);
+        } else {
+            plages.garder(va, span);
+        }
+        gone
+    }
+}
+
 /// Les adresses des projections. Une plage ne ressert qu'une fois rendue
-/// ([`Plages::rendre`]), donc retirée en entier ; une plage dont le retrait
-/// n'est pas sûr ne l'est jamais.
+/// ([`Plages::rendre`]), donc retirée en entier. Une plage dont le retrait
+/// n'est pas confirmé reste ici, « non retirée », jusqu'à ce qu'il le soit :
+/// tant qu'il y en a une, rien ne peut dire que tout est retiré.
 #[derive(Debug)]
 pub struct Plages {
     next: AtomicU64,
@@ -76,6 +125,11 @@ pub struct Plages {
     /// Une plage rendue par mot : première page, puis pages (28 bits) ; 0 :
     /// aucune.
     free: [AtomicU64; FREE],
+    /// De même, les plages au retrait non confirmé.
+    restes: [AtomicU64; RESTES],
+    /// Une de plus n'y a pas tenu, ou une poignée ne s'est pas fermée : plus
+    /// jamais rien n'est dit retiré.
+    perdue: AtomicBool,
 }
 
 impl Plages {
@@ -86,7 +140,52 @@ impl Plages {
             next: AtomicU64::new(start),
             end,
             free: [const { AtomicU64::new(0) }; FREE],
+            restes: [const { AtomicU64::new(0) }; RESTES],
+            perdue: AtomicBool::new(false),
         }
+    }
+
+    /// Inscrit une plage au retrait non confirmé.
+    fn garder(&self, va: u64, bytes: u64) {
+        let (page, pages) = (va / PAGE, bytes / PAGE);
+        let kept = pages <= MOST
+            && self.restes.iter().any(|cell| {
+                let word = page << BITS | pages;
+                cell.compare_exchange(0, word, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            });
+        if !kept {
+            self.perdue.store(true, Ordering::Release);
+        }
+    }
+
+    /// Ce que le noyau a répondu à la fermeture d'une poignée de mémoire ;
+    /// vrai si elle est fermée. Sinon elle permet peut-être encore de
+    /// projeter cette mémoire, et rien ne pourra le démentir : un second refus
+    /// ne distingue pas une poignée restée d'une poignée absente. Plus jamais
+    /// rien n'est dit retiré ([`Plages::purger`]).
+    pub fn fermee<E>(&self, closed: Result<(), E>) -> bool {
+        if closed.is_err() {
+            self.perdue.store(true, Ordering::Release);
+        }
+        closed.is_ok()
+    }
+
+    /// Réessaie de retirer chaque plage au retrait non confirmé ; vrai s'il
+    /// n'en reste aucune, ni aucune poignée non fermée ([`Plages::fermee`]).
+    /// Une plage est reprise depuis son début : `unmap`
+    /// passe les pages déjà retirées, et les compte.
+    pub fn purger<E>(&self, mut unmap: impl FnMut(u64, u64) -> Result<u64, E>) -> bool {
+        for cell in &self.restes {
+            let word = cell.load(Ordering::Acquire);
+            let (va, pages) = ((word >> BITS).saturating_mul(PAGE), word & MOST);
+            if word != 0 && retirer(va, pages, &mut unmap) {
+                cell.store(0, Ordering::Release);
+                self.rendre(va, pages.saturating_mul(PAGE));
+            }
+        }
+        let empty = |cell: &AtomicU64| cell.load(Ordering::Acquire) == 0;
+        self.restes.iter().all(empty) && !self.perdue.load(Ordering::Acquire)
     }
 
     /// Une plage de `bytes` octets (des pages entières).

@@ -283,6 +283,12 @@ impl<P: Pilote> Transport for Porteur<P> {
             .ok_or(TransportError::Memory)
     }
 
+    fn scrub(&mut self) -> Result<(), TransportError> {
+        self.session
+            .scrub(&mut self.port)
+            .map_err(|e| self.refuse(e))
+    }
+
     fn wait(&mut self, micros: u32) {
         self.port.pilote.pause(micros);
     }

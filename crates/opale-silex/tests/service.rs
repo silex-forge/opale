@@ -324,30 +324,61 @@ fn a_rest_always_has_an_end() {
     }
 }
 
-/// Au rebouclage, la génération 1 vient après la dernière : aucune n'est
-/// nulle, et les zones restent justes, quel que soit l'ordre des réponses.
+/// À bout de nombres, plus aucune image n'est remise : la séance finit
+/// plutôt que de redonner une génération.
 #[test]
-fn generations_keep_their_order_when_they_wrap() {
+fn a_generation_is_never_given_twice() {
     let mut remises = Remises::suite(2, u32::MAX - 1);
-    let last = remises.remettre(1, at(0)).unwrap();
-    let first = remises.remettre(2, at(20)).unwrap();
-    assert_eq!((last.generation, first.generation), (u32::MAX, 1));
-    // La plus récente montrée : rien ne manque.
-    assert_eq!(remises.regler(1, Issue::Montree), Some(2));
-    let next = remises.remettre(2, at(60)).unwrap();
-    assert_eq!((next.generation, next.zone), (2, at(60)));
-    // L'ancienne, dite ensuite, n'est pas prise pour la plus récente : ce
-    // qu'elle ignore est redit, sans oublier le reste.
+    assert_eq!(remises.remettre(1, at(0)).unwrap().generation, u32::MAX);
+    assert_eq!(remises.remettre(2, at(20)), None);
     assert_eq!(remises.regler(u32::MAX, Issue::Montree), Some(1));
-    let after = remises.remettre(1, at(80)).unwrap();
-    assert_eq!(after.zone, Rect::new(20, 0, 70, 10));
-    // Dans l'ordre à travers le bout : la plus récente l'emporte.
-    let mut remises = Remises::suite(2, u32::MAX - 1);
-    remises.remettre(1, at(0)).unwrap();
-    remises.remettre(2, at(20)).unwrap();
-    remises.regler(u32::MAX, Issue::Montree).unwrap();
-    remises.regler(1, Issue::Montree).unwrap();
-    assert_eq!(remises.remettre(1, at(60)).unwrap().zone, at(60));
+    assert_eq!(remises.remettre(1, at(20)), None);
+}
+
+/// L'ancienne image, dite montrée après la plus récente, n'est pas prise
+/// pour elle : ce qu'elle ignore est redit.
+#[test]
+fn an_older_image_said_shown_last_says_again_what_it_lacks() {
+    let mut remises = Remises::new(2);
+    let first = remises.remettre(1, at(0)).unwrap().generation;
+    let second = remises.remettre(2, at(20)).unwrap().generation;
+    assert_eq!(remises.regler(second, Issue::Montree), Some(2));
+    assert_eq!(remises.missed(), at(0).intersect(&at(20)));
+    assert_eq!(remises.remettre(2, at(60)).unwrap().zone, at(60));
+    assert_eq!(remises.regler(first, Issue::Montree), Some(1));
+    assert_eq!(
+        remises.remettre(1, at(80)).unwrap().zone,
+        Rect::new(20, 0, 70, 10)
+    );
+}
+
+/// « Tout oublier » reprend chaque sortie dehors ; aucune image d'avant ne
+/// se règle plus, et les générations ne repartent pas.
+#[test]
+fn forgetting_takes_every_output_back_and_ends_every_generation() {
+    let mut remises = Remises::new(2);
+    let old = remises.remettre(7, at(0)).unwrap().generation;
+    remises.remettre(8, at(20)).unwrap();
+    let (taken, next) = remises.vider();
+    assert_eq!(taken.iter().flatten().collect::<Vec<_>>(), [&7, &8]);
+    assert_eq!(next, Some(3));
+    assert_eq!(
+        remises.demander(Some((old, Issue::Montree))),
+        Err(Refus::Inconnue)
+    );
+    assert_eq!(remises.demander(None), Ok(None));
+    assert!(remises.missed().is_empty());
+    let first = remises.remettre(7, at(40)).unwrap();
+    assert_eq!((Some(first.generation), first.zone), (next, at(40)));
+    // Rien dehors : rien à reprendre.
+    let mut remises = Remises::new(2);
+    assert_eq!(
+        remises.vider(),
+        ([None; opale_vulkan::MAX_OUTPUTS], Some(1))
+    );
+    // À bout de générations, aucune n'est annoncée.
+    let mut remises = Remises::suite(2, u32::MAX);
+    assert_eq!(remises.vider(), ([None; opale_vulkan::MAX_OUTPUTS], None));
 }
 
 /// Une projection refusée en route rend sa plage, si ce qui était projeté

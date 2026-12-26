@@ -101,7 +101,8 @@ impl Rect {
 
     /// Entre deux bords : le rectangle, vide si les bords se croisent ou
     /// sortent de ce qu'un rectangle sait dire.
-    fn from_edges(left: i64, top: i64, right: i64, bottom: i64) -> Self {
+    #[must_use]
+    pub fn from_edges(left: i64, top: i64, right: i64, bottom: i64) -> Self {
         // Une étendue négative est vide ; une étendue trop grande est bornée.
         let size = |from: i64, to: i64| {
             u32::try_from(to.saturating_sub(from).clamp(0, i64::from(u32::MAX))).unwrap_or(0)
@@ -431,6 +432,17 @@ pub enum SceneError {
     OutOfScreen,
     /// Une couleur dont un canal dépasse l'alpha.
     NotPremultiplied,
+    /// Une couche d'application donnée devant une couche du système.
+    BehindSystem,
+}
+
+/// Le refus d'une scène entière ([`Scene::replace`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rejet {
+    /// Le rang de la couche fautive ; aucun si ce n'est pas une couche.
+    pub rank: Option<usize>,
+    /// Ce qui ne va pas.
+    pub error: SceneError,
 }
 
 /// Une couleur prémultipliée fois une opacité, arrondie au plus proche.
@@ -687,6 +699,11 @@ impl Scene {
         self.mark(self.screen);
     }
 
+    /// Cette zone de l'écran est à recomposer.
+    pub fn refresh(&mut self, zone: Rect) {
+        self.mark(zone);
+    }
+
     /// Retient une zone abîmée (rognée à l'écran).
     fn mark(&mut self, rect: Rect) {
         let rect = rect.intersect(&self.screen);
@@ -771,6 +788,87 @@ impl Scene {
         let frosted = self.frosted();
         self.place(layer);
         self.mark(layer.footprint());
+        self.refrost(&frosted);
+        Ok(())
+    }
+
+    /// Juge une scène entière, sans rien changer.
+    fn judge(&self, layers: &[Layer], rows: u32) -> Result<(), Rejet> {
+        if rows > self.screen.h || i32::try_from(rows).is_err() {
+            return Err(Rejet {
+                rank: None,
+                error: SceneError::OutOfScreen,
+            });
+        }
+        let mut apps = 0_usize;
+        for (rank, layer) in layers.iter().enumerate() {
+            let refused = |error| {
+                Err(Rejet {
+                    rank: Some(rank),
+                    error,
+                })
+            };
+            if layer.id.is_system() != layer.system {
+                return refused(SceneError::ForeignLayer);
+            }
+            if let Err(error) = Self::check(layer) {
+                return refused(error);
+            }
+            if !layer.system {
+                if apps != rank {
+                    return refused(SceneError::BehindSystem);
+                }
+                apps = apps.saturating_add(1);
+            }
+            if rank >= MAX_LAYERS || apps > MAX_LAYERS.saturating_sub(SYSTEM_LAYERS) {
+                return refused(SceneError::TooManyLayers);
+            }
+            let mut before = layers.iter().take(rank);
+            if before.any(|l| l.id == layer.id) {
+                return refused(SceneError::DuplicateLayer);
+            }
+        }
+        Ok(())
+    }
+
+    /// Remplace toute la scène : les couches, de l'arrière vers l'avant, la
+    /// couleur du fond (rendue opaque) et la bande de confiance (`rows`
+    /// lignes). Tout est jugé d'abord ; prise, seules les différences avec
+    /// l'ancienne sont abîmées : une couche neuve, partie ou changée, ou qui a
+    /// changé de place parmi celles qui restent.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejet`] ; la scène est alors telle qu'avant.
+    pub fn replace(&mut self, layers: &[Layer], background: u32, rows: u32) -> Result<(), Rejet> {
+        self.judge(layers, rows)?;
+        let background = background | 0xFF00_0000;
+        let frosted = self.frosted();
+        let old = core::mem::replace(&mut self.layers, layers.to_vec());
+        if rows != self.trust_band().h {
+            // Jugée ci-dessus : elle tient dans l'écran.
+            let _ = self.set_trust_band(rows);
+        }
+        if background != self.background {
+            self.background = background;
+            self.mark(self.screen);
+        }
+        for (from, to) in [(old.as_slice(), layers), (layers, old.as_slice())] {
+            for layer in from.iter().filter(|layer| !to.contains(layer)) {
+                self.mark(layer.footprint());
+            }
+        }
+        // Celles des deux scènes, chacune dans son ordre : deux couches qui se
+        // sont croisées ne sont pas toutes deux restées à leur rang.
+        let held = |among: &'_ [Layer], layer: &Layer| among.iter().any(|l| l.id == layer.id);
+        let before = old.iter().filter(|l| held(layers, l));
+        let after = layers.iter().filter(|l| held(&old, l));
+        for (was, is) in before.zip(after) {
+            if was.id != is.id {
+                self.mark(was.footprint());
+                self.mark(is.footprint());
+            }
+        }
         self.refrost(&frosted);
         Ok(())
     }

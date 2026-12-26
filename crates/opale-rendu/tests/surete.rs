@@ -143,6 +143,12 @@ impl Carte for Fragile {
     fn update(&mut self, id: SurfaceId, rect: Rect, pixels: &[u32]) -> Result<(), CarteError> {
         self.inner.update(id, rect, pixels)
     }
+    fn blank(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<(), CarteError> {
+        self.inner.blank(id, width, height)
+    }
+    fn wipe(&mut self) -> Result<(), CarteError> {
+        self.inner.wipe()
+    }
     fn forget(&mut self, id: SurfaceId) {
         self.inner.forget(id);
     }

@@ -18,6 +18,7 @@
 extern crate alloc;
 
 pub mod geometrie;
+mod inventaire;
 mod sorties;
 pub use sorties::{MAX_OUTPUTS, STRIDE_ALIGN};
 
@@ -25,6 +26,8 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+
+use inventaire::{recouvert, sans_pixel};
 use opale_nuanceur::nuanceurs::{
     FRAGMENT_APLAT_SPV, FRAGMENT_COUCHE_SPV, FRAGMENT_FLOU_COLONNES_SPV, FRAGMENT_FLOU_LIGNES_SPV,
     FRAGMENT_OMBRE_SPV, PUSH_SIZE, SOMMET_QUAD_SPV,
@@ -80,6 +83,9 @@ pub trait Transport {
     /// de l'hôte, jamais projetée) une ressource que l'hôte sait montrer à
     /// l'écran, et rend son numéro. Une mémoire n'en fait qu'une.
     fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError>;
+    /// Attend que toutes les commandes soient exécutées, puis efface ce que
+    /// le chemin en garde : elles portent les couleurs des aplats.
+    fn scrub(&mut self) -> Result<(), TransportError>;
     /// Patiente environ ce nombre de microsecondes (entre deux lectures
     /// d'une barrière).
     fn wait(&mut self, micros: u32);
@@ -109,6 +115,9 @@ impl<T: Transport> Transport for &mut T {
     }
     fn export(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
         (**self).export(memory, size)
+    }
+    fn scrub(&mut self) -> Result<(), TransportError> {
+        (**self).scrub()
     }
     fn wait(&mut self, micros: u32) {
         (**self).wait(micros);
@@ -1135,7 +1144,6 @@ impl<T: Transport> CarteVulkan<T> {
         objects.push(Objet::Framebuffer(framebuffer));
 
         // --- Le relais du flou, compté au budget comme l'écran.
-        let usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         let room = budget
             .saturating_sub(staging_bytes)
             .saturating_sub(screen_bytes);
@@ -1634,6 +1642,20 @@ impl<T: Transport> CarteVulkan<T> {
         self.reserve = bytes;
     }
 
+    /// Change le budget, à faire une fois les sorties ouvertes, pour que ce
+    /// que l'ouverture n'a pas pris n'aille pas aux surfaces. Ce qui est tenu
+    /// le reste : un budget plus petit n'empêche que d'en prendre plus.
+    pub fn set_budget(&mut self, bytes: u64) {
+        self.budget = bytes;
+    }
+
+    /// Rien n'a échoué que la carte n'ait encore à remettre en ordre. Faux
+    /// après un oubli refusé : la surface n'a peut-être pas été recouverte.
+    #[must_use]
+    pub fn sound(&self) -> bool {
+        !self.lien.lost && !self.broken
+    }
+
     /// Le transport, pour qui veut le regarder (compteurs, diagnostic).
     pub fn transport(&mut self) -> &mut T {
         &mut self.lien.transport
@@ -1794,14 +1816,21 @@ impl<T: Transport> CarteVulkan<T> {
         Ok(())
     }
 
-    /// Retire une texture : tout de suite si rien n'est en cours, sinon
-    /// quand le travail enregistré ou soumis, qui peut la lire, sera fini.
+    /// Retire une texture : recouverte puis détruite si rien n'est en cours ;
+    /// sinon détruite, sans être recouverte, quand le travail enregistré ou
+    /// soumis, qui peut la lire, sera fini.
     fn retire(&mut self, texture: Texture) -> Result<(), Erreur> {
         if self.broken || self.pending || self.recording {
             self.limbo.push(texture);
             return Ok(());
         }
-        self.release(&texture)
+        let whole = Rect::new(0, 0, texture.width, texture.height);
+        let (image, bytes) = (texture.image, blank_size(&texture));
+        // Mise de côté d'abord : une copie refusée ne l'oublie pas. La copie
+        // finie, elle est détruite avec le reste.
+        self.limbo.push(texture);
+        self.stage(Pixels::Blank(bytes))?;
+        self.copy(image, whole, true)
     }
 
     /// Avant de commencer quoi que ce soit : si un échec a laissé l'hôte en
@@ -1858,6 +1887,16 @@ impl<T: Transport> CarteVulkan<T> {
 
     /// Les pixels de l'écran, relus de la carte, ligne par ligne.
     pub fn pixels(&mut self) -> Result<Vec<u32>, Erreur> {
+        self.read_image(self.screen)
+    }
+
+    /// Les pixels du relais du flou, relus de même : pour qui vérifie ce
+    /// que [`Carte::wipe`] y laisse.
+    pub fn relay_pixels(&mut self) -> Result<Vec<u32>, Erreur> {
+        self.read_image(self.relay)
+    }
+
+    fn read_image(&mut self, image: VkImage) -> Result<Vec<u32>, Erreur> {
         let refused = Erreur {
             what: "relecture pendant une image, ou carte en désordre",
             cause: Cause::Bounds,
@@ -1873,7 +1912,7 @@ impl<T: Transport> CarteVulkan<T> {
             return Err(refused);
         }
         self.lien.start();
-        let read = self.read_back().inspect_err(|error| {
+        let read = self.read_back(image).inspect_err(|error| {
             self.broken = true;
             if error.cause != Cause::Lost {
                 self.fault = Some(*error);
@@ -1893,10 +1932,15 @@ impl<T: Transport> CarteVulkan<T> {
         }
     }
 
-    /// Copie ces zones de l'écran dans un tampon, et les rend visibles hors
-    /// de la carte.
-    fn copy_out(&mut self, to: VkBuffer, regions: &[VkBufferImageCopy]) -> Result<(), Erreur> {
-        let (commands, screen) = (self.commands, self.screen);
+    /// Copie ces zones de l'écran (ou de son relais) dans un tampon, et les
+    /// rend visibles hors de la carte.
+    fn copy_out(
+        &mut self,
+        screen: VkImage,
+        to: VkBuffer,
+        regions: &[VkBufferImageCopy],
+    ) -> Result<(), Erreur> {
+        let commands = self.commands;
         let count = u32::try_from(regions.len()).map_err(|_| bounds("copie de l'écran"))?;
         self.record()?;
         // Ce que les passes ont écrit dans l'écran devient lisible à la
@@ -1956,7 +2000,7 @@ impl<T: Transport> CarteVulkan<T> {
         })
     }
 
-    fn read_back(&mut self) -> Result<Vec<u32>, Erreur> {
+    fn read_back(&mut self, image: VkImage) -> Result<Vec<u32>, Erreur> {
         let staging = self.staging;
         let whole = VkBufferImageCopy {
             image_subresource: COLOR_LAYERS,
@@ -1967,7 +2011,7 @@ impl<T: Transport> CarteVulkan<T> {
             },
             ..Default::default()
         };
-        self.copy_out(staging, &[whole])?;
+        self.copy_out(image, staging, &[whole])?;
         self.submit()?;
         let count = usize::try_from(u64::from(self.width).saturating_mul(u64::from(self.height)))
             .map_err(|_| bounds("relecture"))?;
@@ -2247,13 +2291,38 @@ impl<T: Transport> CarteVulkan<T> {
             .run("vkCmdDraw", &|e, f| vk_cmd_draw(e, f, commands, 4, 1, 0, 0))
     }
 
-    /// Écrit des pixels au début du tampon de transfert.
-    fn stage(&mut self, pixels: &[u32]) -> Result<(), Erreur> {
-        let bytes: Vec<u8> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
-        self.staging_memory.write(0, &bytes).ok_or(Erreur {
+    /// Écrit des pixels au début du tampon de transfert, par petits blocs :
+    /// aucune copie de l'image n'est faite en chemin.
+    fn stage(&mut self, pixels: Pixels<'_>) -> Result<(), Erreur> {
+        let refused = Erreur {
             what: "téléversement",
             cause: Cause::Transport(TransportError::Memory),
-        })
+        };
+        // Dans le tas, et non sur la pile : ce qui y retourne est effacé.
+        let mut block = vec![0_u8; STAGE_BLOCK];
+        let mut at = 0_usize;
+        match pixels {
+            Pixels::Given(pixels) => {
+                for part in pixels.chunks(STAGE_BLOCK / 4) {
+                    for (slot, pixel) in block.chunks_exact_mut(4).zip(part) {
+                        slot.copy_from_slice(&pixel.to_le_bytes());
+                    }
+                    let len = part.len().saturating_mul(4);
+                    let bytes = block.get(..len).ok_or(refused)?;
+                    self.staging_memory.write(at, bytes).ok_or(refused)?;
+                    at = at.saturating_add(len);
+                }
+            }
+            Pixels::Blank(bytes) => {
+                while at < bytes {
+                    let len = STAGE_BLOCK.min(bytes.saturating_sub(at));
+                    let zeros = block.get(..len).ok_or(refused)?;
+                    self.staging_memory.write(at, zeros).ok_or(refused)?;
+                    at = at.saturating_add(len);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Les octets que cette surface peut prendre, ce qu'elle tient déjà
@@ -2391,9 +2460,15 @@ impl<T: Transport> CarteVulkan<T> {
     /// `keep`, le reste de l'image garde ce qu'il porte ; sinon l'image est
     /// neuve et son contenu d'avant n'existe pas.
     fn copy(&mut self, image: VkImage, zone: Rect, keep: bool) -> Result<(), Erreur> {
+        self.record()?;
+        self.fill_image(image, zone, keep)?;
+        self.submit()
+    }
+
+    /// La copie de [`CarteVulkan::copy`], dans l'enregistrement en cours.
+    fn fill_image(&mut self, image: VkImage, zone: Rect, keep: bool) -> Result<(), Erreur> {
         let (commands, staging) = (self.commands, self.staging);
         let (x, y) = (zone.x, zone.y);
-        self.record()?;
         let from = if keep {
             (
                 VK_ACCESS_SHADER_READ_BIT,
@@ -2446,8 +2521,7 @@ impl<T: Transport> CarteVulkan<T> {
                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             ),
-        )?;
-        self.submit()
+        )
     }
 
     fn upload_inner(
@@ -2455,7 +2529,7 @@ impl<T: Transport> CarteVulkan<T> {
         id: SurfaceId,
         width: u32,
         height: u32,
-        pixels: &[u32],
+        pixels: Pixels<'_>,
     ) -> Result<(), Erreur> {
         self.stage(pixels)?;
         // Une surface de même taille garde son image.
@@ -2481,24 +2555,22 @@ impl<T: Transport> CarteVulkan<T> {
         // L'ancienne n'est retirée qu'ici, la nouvelle en place : jusque-là
         // l'hôte tient les deux (au plus une surface au-delà du budget, le
         // temps du remplacement).
-        match self.textures.insert(id.raw(), texture) {
-            Some(old) => self.retire(old),
-            None => Ok(()),
+        if let Some(old) = self.textures.insert(id.raw(), texture)
+            && let Err(error) = self.retire(old)
+        {
+            // La nouvelle est en place : c'est l'ancienne qui n'a pas été
+            // recouverte. Même issue qu'un oubli ([`CarteVulkan::sound`]).
+            self.device_error(error);
         }
-    }
-}
-
-impl<T: Transport> Carte for CarteVulkan<T> {
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        Ok(())
     }
 
-    fn upload(
+    /// Donne ou remplace une surface, ses pixels jugés de la bonne longueur.
+    fn put(
         &mut self,
         id: SurfaceId,
-        width: u32,
-        height: u32,
-        pixels: &[u32],
+        (width, height): (u32, u32),
+        pixels: Pixels<'_>,
     ) -> Result<(), CarteError> {
         if self.lien.lost {
             return Err(CarteError::Lost);
@@ -2506,10 +2578,7 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         let count = u64::from(width).saturating_mul(u64::from(height));
         let bytes = count.saturating_mul(4);
         let sized = width != 0 && height != 0 && width <= self.max_side && height <= self.max_side;
-        if !sized
-            || u64::try_from(pixels.len()).ok() != Some(count)
-            || bytes > u64::try_from(self.staging_size).unwrap_or(0)
-        {
+        if !sized || bytes > u64::try_from(self.staging_size).unwrap_or(0) {
             return Err(CarteError::Size);
         }
         if self.pass.is_some() {
@@ -2544,6 +2613,214 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         done
     }
 
+    /// Remplit toute cette image de noir, dans l'enregistrement en cours.
+    fn blacken(&mut self, framebuffer: VkFramebuffer) -> Result<(), Erreur> {
+        let whole = Rect::new(0, 0, self.width, self.height);
+        let quad = geometrie::quad(whole, self.width, self.height);
+        let block = geometrie::push(quad, [0.0; 4], geometrie::colour(0xFF00_0000));
+        self.record()?;
+        self.open_pass(framebuffer, whole)?;
+        self.quad(Encre::Efface, None, &block)?;
+        self.close_pass()
+    }
+
+    fn wipe_inner(&mut self) -> Result<(), Erreur> {
+        // L'inventaire, champ par champ (`inventaire`) : un champ de plus ne se
+        // compile pas sans qu'on dise ici s'il porte quelque chose.
+        let Self {
+            lien,
+            width,
+            height,
+            name,
+            hardware,
+            instance,
+            device,
+            queue,
+            memory,
+            pass_load,
+            screen,
+            framebuffer,
+            relay,
+            relay_framebuffer,
+            screen_set,
+            relay_set,
+            layout,
+            pipelines,
+            texture_layout,
+            pool,
+            sampler_set,
+            staging,
+            staging_memory,
+            staging_size,
+            commands,
+            fence,
+            textures,
+            free_sets,
+            sets,
+            limbo,
+            garbage,
+            objects,
+            recording,
+            pass,
+            pending,
+            broken,
+            bound,
+            fault,
+            max_side,
+            budget,
+            used,
+            reserve,
+            system_used,
+            outputs,
+            current,
+            spent,
+        } = self;
+        // Aucun pixel, leur type en répond.
+        sans_pixel(width);
+        sans_pixel(height);
+        sans_pixel(name);
+        sans_pixel(hardware);
+        sans_pixel(instance);
+        sans_pixel(device);
+        sans_pixel(queue);
+        sans_pixel(memory);
+        sans_pixel(pass_load);
+        sans_pixel(layout);
+        sans_pixel(pipelines);
+        sans_pixel(texture_layout);
+        sans_pixel(pool);
+        sans_pixel(sampler_set);
+        sans_pixel(commands);
+        sans_pixel(fence);
+        sans_pixel(free_sets);
+        sans_pixel(sets);
+        sans_pixel(recording);
+        sans_pixel(pass);
+        sans_pixel(pending);
+        sans_pixel(broken);
+        sans_pixel(bound);
+        sans_pixel(fault);
+        sans_pixel(max_side);
+        sans_pixel(budget);
+        sans_pixel(used);
+        sans_pixel(reserve);
+        sans_pixel(system_used);
+        sans_pixel(current);
+        sans_pixel(spent);
+        // Recouverts ci-dessous : les commandes, l'échange, les surfaces, et
+        // l'écran, le relais et les sorties sous tous leurs noms. `objects` ne
+        // tient que ceux-là ; `garbage`, des surfaces jamais remplies.
+        recouvert(lien);
+        recouvert(staging);
+        recouvert(staging_memory);
+        recouvert(staging_size);
+        recouvert(textures);
+        recouvert(limbo);
+        recouvert(screen);
+        recouvert(screen_set);
+        recouvert(framebuffer);
+        recouvert(relay);
+        recouvert(relay_set);
+        recouvert(relay_framebuffer);
+        recouvert(outputs);
+        recouvert(objects);
+        recouvert(garbage);
+        let (staging_size, relay) = (*staging_size, *relay_framebuffer);
+        let screen = *framebuffer;
+        // Rien n'est de côté ici : `wipe` ne commence qu'en ordre, travail fini.
+        // Pris quand même, l'inventaire ne dépendant de rien d'autre.
+        let held: Vec<Texture> = core::mem::take(textures)
+            .into_values()
+            .chain(core::mem::take(limbo))
+            .collect();
+        let covered: Vec<(VkImage, Rect)> = held
+            .iter()
+            .map(|t| (t.image, Rect::new(0, 0, t.width, t.height)))
+            .collect();
+        // Mises de côté d'abord : une copie refusée ne les oublie pas.
+        self.limbo = held;
+        // L'échange avant tout : c'est de lui que viennent les zéros.
+        self.stage(Pixels::Blank(staging_size))?;
+        for (image, whole) in covered {
+            self.record()?;
+            self.fill_image(image, whole, true)?;
+        }
+        self.blacken(relay)?;
+        self.blacken(screen)?;
+        self.blacken_outputs()?;
+        // Le travail fini, les surfaces mises de côté sont détruites.
+        self.submit()?;
+        // Les commandes en dernier : celles-ci passent par le même chemin.
+        self.lien.transport.scrub().map_err(|error| {
+            self.lien.lost = true;
+            Erreur {
+                what: "effacement des commandes",
+                cause: Cause::Transport(error),
+            }
+        })
+    }
+}
+
+/// Les octets nuls qui recouvrent cette surface.
+fn blank_size(texture: &Texture) -> usize {
+    let count = u64::from(texture.width).saturating_mul(u64::from(texture.height));
+    usize::try_from(count.saturating_mul(4)).unwrap_or(usize::MAX)
+}
+
+/// Ce qui va au tampon de transfert.
+#[derive(Clone, Copy)]
+enum Pixels<'a> {
+    /// Ces pixels.
+    Given(&'a [u32]),
+    /// Tant d'octets nuls.
+    Blank(usize),
+}
+
+/// Octets écrits à la fois dans le tampon de transfert.
+const STAGE_BLOCK: usize = 4096;
+
+impl<T: Transport> Carte for CarteVulkan<T> {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn blank(&mut self, id: SurfaceId, width: u32, height: u32) -> Result<(), CarteError> {
+        let bytes = u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(4);
+        let bytes = usize::try_from(bytes).map_err(|_| CarteError::Size)?;
+        self.put(id, (width, height), Pixels::Blank(bytes))
+    }
+
+    fn wipe(&mut self) -> Result<(), CarteError> {
+        if self.lien.lost {
+            return Err(CarteError::Lost);
+        }
+        // Une sortie encore lue ne s'efface pas.
+        if self.pass.is_some() || self.recording || !self.outputs_back() {
+            return Err(CarteError::Sequence);
+        }
+        self.ready()?;
+        self.lien.start();
+        let done = self.wipe_inner().map_err(|e| self.device_error(e));
+        self.rest();
+        done
+    }
+
+    fn upload(
+        &mut self,
+        id: SurfaceId,
+        width: u32,
+        height: u32,
+        pixels: &[u32],
+    ) -> Result<(), CarteError> {
+        let count = u64::from(width).saturating_mul(u64::from(height));
+        if u64::try_from(pixels.len()).ok() != Some(count) {
+            return Err(CarteError::Size);
+        }
+        self.put(id, (width, height), Pixels::Given(pixels))
+    }
+
     fn update(&mut self, id: SurfaceId, rect: Rect, pixels: &[u32]) -> Result<(), CarteError> {
         if self.lien.lost {
             return Err(CarteError::Lost);
@@ -2568,7 +2845,7 @@ impl<T: Transport> Carte for CarteVulkan<T> {
         self.ready()?;
         self.lien.start();
         let done = self
-            .stage(pixels)
+            .stage(Pixels::Given(pixels))
             .and_then(|()| self.copy(image, rect, true))
             .map_err(|e| self.device_error(e));
         self.rest();

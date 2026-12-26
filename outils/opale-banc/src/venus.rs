@@ -75,6 +75,8 @@ pub struct Session {
     pub venus: opale_venus::session::Session,
     /// Le dernier refus du transport, pour le diagnostic.
     pub last_error: Option<SessionError>,
+    /// Les sorties exportées, projetées pour être relues, si on le veut.
+    pub outputs: Option<Vec<(u32, Mapping)>>,
 }
 
 /// Un refus de la session, en clair.
@@ -137,6 +139,7 @@ impl Session {
             port,
             venus,
             last_error: None,
+            outputs: None,
         })
     }
 
@@ -242,12 +245,21 @@ impl Transport for Session {
     }
 
     fn export(&mut self, memory: u64, size: u64) -> std::result::Result<u32, TransportError> {
-        let (resource, _) = self
+        let (resource, fd) = self
             .port
             .vtest
             .create_blob(BLOB_TYPE_HOST3D, BLOB_FLAG_MAPPABLE, size, memory)
             .map_err(|_| TransportError::Memory)?;
+        if let Some(outputs) = &mut self.outputs {
+            let len = usize::try_from(size).map_err(|_| TransportError::Memory)?;
+            let mapping = Mapping::card(&fd, len).map_err(|_| TransportError::Memory)?;
+            outputs.push((resource, mapping));
+        }
         Ok(resource)
+    }
+
+    fn scrub(&mut self) -> std::result::Result<(), TransportError> {
+        self.venus.scrub(&mut self.port).map_err(|e| self.refuse(e))
     }
 
     fn wait(&mut self, micros: u32) {

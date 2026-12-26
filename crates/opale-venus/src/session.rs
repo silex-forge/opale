@@ -301,6 +301,12 @@ impl Session {
         }
     }
 
+    /// Attend que tout soit exécuté, puis efface les commandes de l'anneau.
+    pub fn scrub(&mut self, carrier: &mut impl Carrier) -> Result<(), SessionError> {
+        self.settle(carrier, self.ring.tail())?;
+        Ok(self.ring.scrub(carrier.ring())?)
+    }
+
     /// Une commande à réponse (l'appelant y a mis [`GENERATE_REPLY`]) : la
     /// zone de réponse est annoncée, la commande attendue, et le début de la
     /// zone copié dans `reply`. Ce qui est copié reste hostile : c'est à un
