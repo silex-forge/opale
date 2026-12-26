@@ -4,7 +4,8 @@
 //! capturée. Jamais livré.
 
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, Rights, handle_duplicate, memory_create, message_info,
+    ACCESS_READ, ACCESS_WRITE, Rights, handle_duplicate, memory_create, memory_derive,
+    memory_revoke, message_info,
 };
 use opale_rendu::Carte;
 use opale_silex::bureau::{Bureau, IMAGES};
@@ -340,6 +341,21 @@ struct Own {
 }
 
 impl Own {
+    /// Une mémoire dérivée de `source`, celle de transfert, que ce processus
+    /// peut reprendre ; le double qu'il en prête ne porte pas ce droit.
+    fn revocable(&self, source: u64) -> u64 {
+        let wanted = Rights::READ
+            .union(Rights::MAP)
+            .union(Rights::TRANSFER)
+            .union(Rights::DUPLICATE)
+            .union(Rights::REVOKE);
+        let pages = self.bytes / PAGE;
+        let Ok(derived) = memory_derive(source, 0, pages, rights(wanted), 0) else {
+            fail(b"transfer not derived")
+        };
+        derived
+    }
+
     fn new(screen: RawRect) -> Self {
         let side = |value: i32| u32::try_from(value).unwrap_or(0);
         let pages = image::bytes(side(screen.x1), side(screen.y1)).div_ceil(PAGE);
@@ -359,9 +375,51 @@ impl Own {
     }
 }
 
+/// La mémoire de transfert reprise sous le moteur, d'abord sans qu'il y
+/// touche, puis juste avant de lui demander de la lire.
+fn taken_back(buffer: &mut Buffer, mut own: Own, screen: RawRect) {
+    let source = own.memory;
+    let revoke = |memory| {
+        if memory_revoke(memory).is_err() {
+            fail(b"transfer not taken back");
+        }
+    };
+    let first = own.revocable(source);
+    let second = own.revocable(source);
+    own.memory = first;
+    let mut desk = Desk::open(buffer, &own, screen);
+    desk.show(0);
+    // Sans rien lire : tout oublier est vrai, et la séance continue.
+    revoke(first);
+    if desk.dictee.wipe().is_err() {
+        fail(b"wipe refused after the memory was taken back");
+    }
+    say(b"presente: memory taken back untouched, session goes on\n");
+    lend(desk.buffer(), second, own.bytes);
+    desk.before = None;
+    if desk.desk.repaint(&mut desk.dictee).is_err() {
+        fail(b"desk not confided again");
+    }
+    desk.show(1);
+    revoke(second);
+    say(b"presente: memory taken back, renderer asked to read it\n");
+    // Prise ou non, la demande n'a pas d'issue : le moteur est mort.
+    let scene = [image::OP_SCENE, 1, 0xFF00_0000, 0];
+    let _ = ask(desk.buffer(), scene, None, CALL_NS);
+    if ask(desk.buffer(), [image::OP_RESULT, 0, 0, 0], None, FRAME_NS).is_some() {
+        fail(b"renderer alive after reading a memory taken back");
+    }
+    say(b"presente: desk left by its renderer\n");
+    again(buffer, screen);
+}
+
 pub fn play(buffer: &mut Buffer, screen: RawRect) {
     let _ = quartz_rt::pause(HOLD_NS);
     let own = Own::new(screen);
+    if cfg!(feature = "essai-reprise") {
+        taken_back(buffer, own, screen);
+        return;
+    }
     let mut desk = Desk::open(buffer, &own, screen);
     for rank in 0..IMAGES {
         desk.show(rank);

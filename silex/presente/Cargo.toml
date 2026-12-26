@@ -23,14 +23,19 @@ essai-bloque = []
 # chemin 2D, puis fait montrer les images du bureau d'essai sans copie, une
 # à une, et ferme la séance. Jamais livré.
 essai-bureau = []
+# Pour `silex/essais/reprise.py` : il reprend (`memory_revoke`) la mémoire de
+# transfert qu'il a prêtée, une fois sans que le moteur y touche, une fois
+# juste avant de lui demander de la lire. `opaled` est celui qu'on livre.
+# Jamais livré.
+essai-reprise = ["essai-bureau"]
 
 [dependencies]
 opale-rendu = { path = "../../crates/opale-rendu" }
 opale-silex = { path = "../../crates/opale-silex" }
-basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
-quartz-fb = { path = "../quartz/crates/quartz-fb" }
-quartz-rt = { path = "../quartz/services/rt" }
-quartz-wire = { path = "../quartz/crates/quartz-wire" }
+basalte-sys = { path = "../../target/quartz/target/basalte/user/sys", features = ["alloc"] }
+quartz-fb = { path = "../../target/quartz/crates/quartz-fb" }
+quartz-rt = { path = "../../target/quartz/services/rt" }
+quartz-wire = { path = "../../target/quartz/crates/quartz-wire" }
 
 [lints]
 workspace = true

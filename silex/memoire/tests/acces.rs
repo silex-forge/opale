@@ -59,6 +59,23 @@ fn a_write_stays_inside() {
     assert_eq!(out[13..], [7; 3]);
 }
 
+/// Les mots de contrôle : alignés, entiers, chacun à sa place.
+#[test]
+fn a_control_word_is_aligned_and_alone() {
+    let (_words, fenetre) = memoire(16);
+    fenetre.poser_mot(8, 0x1122_3344).unwrap();
+    assert_eq!(fenetre.mot(8), Some(0x1122_3344));
+    assert_eq!((fenetre.mot(4), fenetre.mot(12)), (Some(0), Some(0)));
+    let mut out = [0; 4];
+    fenetre.read(8, &mut out).unwrap();
+    assert_eq!(out, 0x1122_3344_u32.to_le_bytes());
+    for offset in [1, 2, 3, 9, 13, 16, usize::MAX - 3] {
+        assert_eq!(fenetre.mot(offset), None, "{offset}");
+        assert_eq!(fenetre.poser_mot(offset, 7), None, "{offset}");
+    }
+    assert_eq!((fenetre.mot(0), fenetre.mot(12)), (Some(0), Some(0)));
+}
+
 /// Un tas qui garde ce que valait chaque bloc au moment d'être rendu.
 #[derive(Default)]
 struct Temoin(RefCell<Vec<Vec<u8>>>);

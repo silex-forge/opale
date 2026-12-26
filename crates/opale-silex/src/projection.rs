@@ -114,6 +114,19 @@ impl Projection {
     }
 }
 
+/// Ce que devient la poignée d'une mémoire qu'on ferme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fermeture {
+    /// Fermée par nous.
+    Faite,
+    /// Déjà morte : le noyau ne la connaît plus. Le plus souvent, l'auteur de la
+    /// mémoire l'a reprise (`memory_revoke`), poignées et projections avec elle ;
+    /// la réponse du noyau ne dit pas la cause.
+    Morte,
+    /// Refusée pour une autre raison : elle est peut-être encore là.
+    Refusee,
+}
+
 /// Les adresses des projections. Une plage ne ressert qu'une fois rendue
 /// ([`Plages::rendre`]), donc retirée en entier. Une plage dont le retrait
 /// n'est pas confirmé reste ici, « non retirée », jusqu'à ce qu'il le soit :
@@ -160,15 +173,15 @@ impl Plages {
     }
 
     /// Ce que le noyau a répondu à la fermeture d'une poignée de mémoire ;
-    /// vrai si elle est fermée. Sinon elle permet peut-être encore de
-    /// projeter cette mémoire, et rien ne pourra le démentir : un second refus
-    /// ne distingue pas une poignée restée d'une poignée absente. Plus jamais
+    /// vrai si elle n'est plus. Sinon elle permet peut-être encore de
+    /// projeter cette mémoire : plus jamais
     /// rien n'est dit retiré ([`Plages::purger`]).
-    pub fn fermee<E>(&self, closed: Result<(), E>) -> bool {
-        if closed.is_err() {
+    pub fn fermee(&self, closed: Fermeture) -> bool {
+        let gone = closed != Fermeture::Refusee;
+        if !gone {
             self.perdue.store(true, Ordering::Release);
         }
-        closed.is_ok()
+        gone
     }
 
     /// Réessaie de retirer chaque plage au retrait non confirmé ; vrai s'il

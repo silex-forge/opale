@@ -1,17 +1,16 @@
 # Ce qui tourne sur Silex : un espace de travail à part, parce qu'il dépend
 # de Quartz (`quartz-rt`, `quartz-wire`) et de Basalte (`basalte-sys`), que
-# le produit `no_std` d'Opale ne connaît pas. Le lien `quartz` (ignoré par
-# git) désigne un arbre de Quartz dont `scripts/basalte.sh` a rapporté
-# Basalte : `outils/quartz.sh` le pose, à la révision de `quartz.rev`.
+# le produit `no_std` d'Opale ne connaît pas. `outils/quartz.sh` les
+# rapporte dans `target/quartz`, aux révisions épinglées (`quartz.rev`) ;
+# aucun autre arbre ne convient (`outils/arbres.sh`). Ce ne sont pas des
+# dépendances git de Cargo : les crates de Quartz trouvent Basalte à côté
+# d'elles, dans un dossier que leur dépôt ne contient pas.
 [workspace]
 resolver = "3"
 members = ["memoire", "opaled", "presente"]
-# Le lien vers Quartz est sous ce dossier : ses crates gardent leur propre
-# espace de travail.
-exclude = ["quartz"]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.13.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"

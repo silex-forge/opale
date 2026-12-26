@@ -111,13 +111,8 @@ fi
 (cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
 
 # Les services de Silex dépendent de Quartz et de Basalte, aux révisions
-# épinglées, sauf si `silex/lier.sh` a désigné un autre arbre (travail en cours).
-if [[ -L silex/quartz && "$(readlink -f silex/quartz)" != "$PWD/target/quartz" ]]; then
-    step "silex/ : ATTENTION, lié à un autre arbre que quartz.rev ($(git -C silex/quartz rev-parse --short HEAD))"
-else
-    step "silex/ : Quartz et Basalte aux révisions épinglées"
-    outils/quartz.sh
-fi
+# épinglées et à elles seules : `silex/construire.sh` les rapporte et le
+# vérifie (`outils/quartz.sh`, `outils/arbres.sh`).
 step "silex/ : clippy et construction (opaled, opale-presente)"
 silex/construire.sh clippy
 silex/construire.sh

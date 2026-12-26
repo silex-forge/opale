@@ -7,20 +7,25 @@
 #   silex/construire.sh [clippy]
 #   OPALE_ESSAI=bloque silex/construire.sh   (binaires du scénario gpu-opale-bloque)
 #   OPALE_ESSAI=bureau silex/construire.sh   (binaires du scénario gpu-opale-bureau)
+#   OPALE_ESSAI=reprise silex/construire.sh  (silex/essais/reprise.py ; opaled livré)
 set -euo pipefail
 cd "$(dirname "$0")"
-[[ -e quartz/services/rt/Cargo.toml ]] || {
-    echo "silex/quartz absent : outils/quartz.sh" >&2
-    exit 1
-}
+../outils/quartz.sh
+../outils/arbres.sh
 features=()
-[[ -z "${OPALE_ESSAI:-}" ]] || features=(--features "opaled/essai-$OPALE_ESSAI,opale-presente/essai-$OPALE_ESSAI")
+case "${OPALE_ESSAI:-}" in
+    "") ;;
+    reprise) features=(--features opale-presente/essai-reprise) ;;
+    *) features=(--features "opaled/essai-$OPALE_ESSAI,opale-presente/essai-$OPALE_ESSAI") ;;
+esac
 if [[ "${1:-}" == clippy ]]; then
     cargo clippy --locked --release --target x86_64-unknown-none -- -D warnings
     for essai in bloque bureau; do
         cargo clippy --locked --release --target x86_64-unknown-none \
             --features "opaled/essai-$essai,opale-presente/essai-$essai" -- -D warnings
     done
+    cargo clippy --locked --release --target x86_64-unknown-none \
+        --features opale-presente/essai-reprise -- -D warnings
     exit 0
 fi
 sep=$'\x1f'

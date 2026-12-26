@@ -1,5 +1,27 @@
 # Journal des versions d'Opale
 
+## 0.13.1 — 2026-12-26 · « Ce qui est prêté se reprend »
+
+Sujet sensible (mémoire partagée, mort du service). À prendre avec Quartz 0.41.0
+et Basalte 0.38.1 : ce pilote ne confie rien à une Opale plus ancienne.
+
+- **`opaled` accepte qu'on lui reprenne une mémoire** (`ACCESS_REVOCABLE`) : celles
+  du pilote, qui l'exige, et celle qu'un client lui prête.
+- **Reprise sous lui, il meurt d'y toucher**, et `init` le dit : rien ne prévient la
+  faute, ne l'attrape ni ne recommence. Ces accès sont écrits en assembleur : en
+  Rust, lire une page absente est un comportement indéfini.
+- **Reprise sans qu'il y touche, elle est oubliée** : sa poignée déjà morte ne
+  compte plus comme une fermeture refusée, qui interdisait pour toujours de dire
+  « oublié » et finissait par tuer le service. Le journal dit
+  la poignée morte, sans en deviner la cause.
+- **Un témoin de vie repris vaut la mort de son client** : la séance se ferme
+  (règle de Quartz 0.41.0).
+- **Opale ne se construit plus que contre ses épingles** : `silex/` prend Quartz et
+  Basalte dans `target/quartz`, où `outils/quartz.sh` les rapporte ; le lien
+  `silex/quartz` et `silex/lier.sh`, qui permettaient un arbre voisin,
+  n'existent plus, et `outils/arbres.sh` refuse toute dépendance hors du dépôt.
+- Essai `silex/essais/reprise.py`, sur le banc de Quartz.
+
 ## 0.13.0 — 2026-12-26 · « La scène confiée »
 
 Sujet sensible (mémoire prêtée par un client, contenu effacé au verrouillage,

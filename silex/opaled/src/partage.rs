@@ -5,21 +5,20 @@
 //! Ce qui est de l'autre côté (l'hôte, la carte, le client) lit et écrit
 //! au même instant. Les **mots** de contrôle de Venus se lisent et
 //! s'écrivent par opérations atomiques `SeqCst` : l'anneau exige qu'une
-//! écriture précède la lecture d'un autre mot. Les **octets** passent par
-//! `opale_memoire::Fenetre`, par accès volatils, ni atomiques ni ordonnés
+//! écriture précède la lecture d'un autre mot. Les **octets** passent, comme
+//! eux, par `opale_memoire::Fenetre`, mais par accès ni atomiques ni ordonnés
 //! entre eux : un mot lu pendant qu'on l'écrit peut être mêlé. La sûreté ne
 //! vient donc pas de l'accès, mais de ce qui en est fait : une copie, prise
 //! une fois, et jugée.
 
 use basalte_sys::{
-    ACCESS_READ, ACCESS_WRITE, Error, INIT_SELF, MAX_MAP_PAGES, ObjectType, Rights, handle_close,
-    handle_info, memory_map, memory_unmap,
+    ACCESS_READ, ACCESS_REVOCABLE, ACCESS_WRITE, Error, INIT_SELF, MAX_MAP_PAGES, ObjectType,
+    Rights, handle_close, handle_info, memory_map, memory_unmap,
 };
-use core::sync::atomic::{AtomicU32, Ordering};
 use opale_memoire::Fenetre;
 use opale_silex::coffre::Transfert;
 use opale_silex::confiee::Lecture;
-use opale_silex::projection::{Plages, Projection};
+use opale_silex::projection::{Fermeture, Plages, Projection};
 use opale_venus::ring::Shared;
 use quartz_rt::say;
 
@@ -31,12 +30,14 @@ const PAGE: u64 = 4096;
 const BASE: u64 = 700 << 30;
 static PLAGES: Plages = Plages::new(BASE, BASE + (64 << 30));
 
-/// Accès demandé en plus pour lire la mémoire d'un client. Basalte 0.38.0
-/// laissera ce client la reprendre (`memory_revoke`), à condition que qui la
-/// projette l'ait accepté : ce sera `ACCESS_REVOCABLE`. Un client qui la
-/// reprend pendant une demande tue ce service, et y perd sa séance ; ses
-/// projections à lui, le pilote ne les reprend qu'une fois la session finie.
-const ACCESS_LENT: u64 = 0;
+/// Accès demandé en plus pour projeter la mémoire d'un autre : qu'il puisse
+/// la reprendre (`memory_revoke`). Le pilote l'exige pour les siennes ; sans
+/// effet sur une mémoire qui ne se reprend pas.
+///
+/// Y toucher après une reprise est une faute de page, et la mort du service :
+/// rien ici ne la prévient, ne l'attrape ni ne recommence. `init` la dit, le
+/// pilote retire l'image et ferme la session.
+const ACCESS_LENT: u64 = ACCESS_REVOCABLE;
 
 /// Une mémoire partagée, projetée en lecture, et en écriture sauf si un
 /// client ne l'a prêtée que pour être lue.
@@ -64,15 +65,25 @@ pub fn purger() -> bool {
     PLAGES.purger(unmap)
 }
 
-/// Ferme la poignée d'une mémoire ; vrai si le noyau l'a dit. Refusée, plus
+/// Ferme la poignée d'une mémoire ; vrai si elle n'est plus. Déjà morte
+/// (le plus souvent reprise par son auteur ; le noyau ne dit pas la cause), le
+/// journal le dit. Refusée autrement, plus
 /// rien n'est dit oublié ([`Plages::fermee`]) : toute poignée reçue d'un
 /// client se ferme par ici.
 pub fn fermer(handle: u64) -> bool {
-    let closed = PLAGES.fermee(handle_close(handle));
-    if !closed {
-        say(b"opaled: handle not closed, nothing is said forgotten any more\n");
+    let closed = match handle_close(handle) {
+        Ok(()) => Fermeture::Faite,
+        Err(Error::InvalidHandle) => Fermeture::Morte,
+        Err(_) => Fermeture::Refusee,
+    };
+    match closed {
+        Fermeture::Faite => {}
+        Fermeture::Morte => say(b"opaled: memory handle already dead\n"),
+        Fermeture::Refusee => {
+            say(b"opaled: handle not closed, nothing is said forgotten any more\n");
+        }
     }
-    closed
+    PLAGES.fermee(closed)
 }
 
 impl Partage {
@@ -106,7 +117,8 @@ impl Partage {
         let base = usize::try_from(projection.va()).unwrap_or(0);
         let base = core::ptr::with_exposed_provenance_mut::<u8>(base);
         // SAFETY: ces `len` octets commencent sur une page et viennent d'être
-        // projetés, en écriture si `writable`, sans quoi `write` refuse ;
+        // projetés, en écriture si `writable`, sans quoi `write` et `store`
+        // refusent ; reprise par son auteur, y toucher tue le service ;
         // cette valeur ne sert plus une fois la projection retirée
         // ([`Partage::retirer`] la consomme, `Drop` est son dernier usage).
         let fenetre = unsafe { Fenetre::new(base, len) };
@@ -130,8 +142,9 @@ impl Partage {
         let (wanted, access) = if writable {
             (read.union(Rights::WRITE), ACCESS_READ | ACCESS_WRITE)
         } else {
-            (read, ACCESS_READ | ACCESS_LENT)
+            (read, ACCESS_READ)
         };
+        let access = access | ACCESS_LENT;
         let held = info.word >> 8 & 0x3FF;
         if held & quartz_rt::rights(wanted) != quartz_rt::rights(wanted) {
             return None;
@@ -167,20 +180,6 @@ impl Partage {
             say(b"opaled: projection not removed, its range is not used again\n");
         }
         fermer(self.handle) && gone
-    }
-
-    /// Le mot à ce décalage, s'il est aligné et dans la projection.
-    #[allow(unsafe_code)]
-    fn word(&self, offset: usize) -> Option<&AtomicU32> {
-        if !offset.is_multiple_of(4) {
-            return None;
-        }
-        let at = self.fenetre.at(offset, 4)?;
-        // SAFETY: le décalage est aligné (la projection l'est sur une
-        // page) et dans la projection, qui vit autant que `self` ; un mot
-        // partagé avec un autre processus ou avec l'hôte se lit et
-        // s'écrit par opérations atomiques.
-        Some(unsafe { AtomicU32::from_ptr(at.cast()) })
     }
 
     /// Chasse ces octets des caches du processeur, dans les deux sens
@@ -219,15 +218,14 @@ impl Partage {
 
 impl Shared for Partage {
     fn load(&self, offset: usize) -> Option<u32> {
-        Some(self.word(offset)?.load(Ordering::SeqCst))
+        self.fenetre.mot(offset)
     }
 
     fn store(&mut self, offset: usize, value: u32) -> Option<()> {
         if !self.writable {
             return None;
         }
-        self.word(offset)?.store(value, Ordering::SeqCst);
-        Some(())
+        self.fenetre.poser_mot(offset, value)
     }
 
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Option<()> {

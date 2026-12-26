@@ -8,14 +8,16 @@
 
 extern crate alloc;
 
+mod acces;
+
 use alloc::alloc::{GlobalAlloc, Layout};
 
 /// Une mémoire projetée chez nous, que d'autres (l'hôte, la carte, un
 /// client) lisent et écrivent au même instant.
 ///
 /// Elle est hors de tout objet de Rust : le compilateur ne peut rien
-/// supposer de son contenu, et ces accès volatils ne sont ni atomiques ni
-/// ordonnés entre eux. Un mot lu pendant que l'autre côté l'écrit peut
+/// supposer de son contenu, et ces accès (`acces`) ne sont ni atomiques ni
+/// ordonnés entre eux, sauf ceux aux mots de contrôle. Un mot lu pendant que l'autre côté l'écrit peut
 /// mêler l'ancien et le nouveau. La sûreté de ce qui en est fait ne vient
 /// donc pas d'ici : tout ce qui est lu est une copie, prise une fois, et
 /// c'est la copie qui est jugée.
@@ -30,9 +32,11 @@ impl Fenetre {
     ///
     /// # Safety
     ///
-    /// `base` est multiple de huit ; ces octets restent projetés, lisibles, et
-    /// inscriptibles si [`Fenetre::write`] sert, tant que sert cette valeur ou
-    /// une copie ; aucune référence de Rust ne les désigne.
+    /// `base` est multiple de huit ; ces octets sont ceux d'une projection,
+    /// lisible, et inscriptible si [`Fenetre::write`] ou
+    /// [`Fenetre::poser_mot`] sert, tant que sert cette valeur ou une copie.
+    /// Sur Silex, son auteur peut l'ôter : y toucher tue alors le processus.
+    /// Aucune référence de Rust ne les désigne.
     #[allow(unsafe_code)]
     #[must_use]
     pub const unsafe fn new(base: *mut u8, len: usize) -> Self {
@@ -56,18 +60,18 @@ impl Fenetre {
         let (words, tail) = rest.as_chunks_mut::<8>();
         for byte in head {
             // SAFETY: `from` avance avec `out`, tout entier dans la fenêtre.
-            *byte = unsafe { from.read_volatile() };
+            *byte = unsafe { acces::octet(from) };
             from = from.wrapping_add(1);
         }
         for word in words {
             // SAFETY: de même ; et après `head`, le décalage est multiple de
             // huit, comme la base.
-            *word = unsafe { from.cast::<u64>().read_volatile() }.to_ne_bytes();
+            *word = unsafe { acces::huit(from.cast()) }.to_ne_bytes();
             from = from.wrapping_add(8);
         }
         for byte in tail {
             // SAFETY: comme `head`.
-            *byte = unsafe { from.read_volatile() };
+            *byte = unsafe { acces::octet(from) };
             from = from.wrapping_add(1);
         }
         Some(())
@@ -79,10 +83,36 @@ impl Fenetre {
         let mut to = self.at(offset, bytes.len())?;
         for byte in bytes {
             // SAFETY: `to` avance avec `bytes`, tout entier dans la fenêtre.
-            unsafe { to.write_volatile(*byte) };
+            unsafe { acces::poser_octet(to, *byte) };
             to = to.wrapping_add(1);
         }
         Some(())
+    }
+
+    /// Le mot de contrôle à ce décalage, s'il est aligné et dans la fenêtre :
+    /// lu d'un coup, dans l'ordre de tous les mots de contrôle.
+    #[allow(unsafe_code)]
+    #[must_use]
+    pub fn mot(&self, offset: usize) -> Option<u32> {
+        let at = self.place_du_mot(offset)?;
+        // SAFETY: aligné et dans la fenêtre.
+        Some(unsafe { acces::mot(at) })
+    }
+
+    /// Écrit ce mot de contrôle, d'un coup et dans l'ordre de tous.
+    #[allow(unsafe_code)]
+    pub fn poser_mot(&self, offset: usize, value: u32) -> Option<()> {
+        let at = self.place_du_mot(offset)?;
+        // SAFETY: aligné et dans la fenêtre.
+        unsafe { acces::poser_mot(at, value) };
+        Some(())
+    }
+
+    fn place_du_mot(&self, offset: usize) -> Option<*mut u32> {
+        if !offset.is_multiple_of(4) {
+            return None;
+        }
+        Some(self.at(offset, 4)?.cast())
     }
 }
 

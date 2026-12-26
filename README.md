@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.13.0** — Opale reçoit d'un bureau sa scène et ses surfaces, les
+**État : 0.13.1** — Opale reçoit d'un bureau sa scène et ses surfaces, les
 compose sous QEMU, et la carte porte l'image à l'écran sans le processeur.
 
 ## Ce qu'elle fait
@@ -1015,10 +1015,22 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   un contexte occupé retiendrait, à la création suivante, toute la file de
   la carte virtuelle, l'écran avec (mesuré, scénario `gpu-opale-retenu`).
 - **La fenêtre du pilote** (256 Mio sur le banc) se range bout à bout, et une
-  plage confiée ne ressert plus tant que vit le **pilote** : le noyau ne sait
-  pas encore retirer une projection (demande OB-6), et relancer `opaled` n'y
-  change rien. Épuisée, chaque séance est refusée (`STATUS_DEVICE`) jusqu'à la
-  relance du pilote ; l'écran garde le chemin 2D.
+  plage ressert une fois reprise : à la fin d'une session, le pilote retire
+  lui-même chaque mémoire qu'il a confiée (`memory_revoke`, Quartz 0.41.0).
+  `opaled` les projette donc en l'acceptant (`ACCESS_REVOCABLE`), et rend les
+  siennes avant de dire « au revoir ».
+- **Une mémoire reprise sous `opaled` le tue, et c'est voulu** : pilote mort, ou
+  client qui reprend ce qu'il a prêté. Y toucher est une faute de page ; rien
+  ne la prévient, ne l'attrape ni ne recommence, `init` la dit, le pilote montre
+  son image neutre. Reprise sans qu'il y touche, elle est oubliée pour de bon,
+  et le journal dit sa poignée déjà morte (`opaled: memory handle already dead`),
+  sans en deviner la cause.
+- **Qui tient le point d'appel d'`opaled` peut le tuer**, autant de fois qu'il
+  veut : prêter une mémoire, la reprendre pendant qu'il la lit ou l'écrit. En
+  séance, tout autre appelant est refusé (`STATUS_BUSY`) avant que sa mémoire
+  soit projetée ; hors séance, une image seule suffit, et `init` cesse de
+  relancer un service qui meurt trop. **Seul le bureau doit donc détenir ce point
+  d'appel** : il ne nuit alors qu'à lui-même, et l'écran garde le chemin 2D.
 - **Une session est rendue à coup sûr** (`cloture::tenir`) : « au revoir »
   (`OP_BYE`) rend aussi le contexte, et n'en rouvre pas ; `STATUS_OK`
   n'est dit qu'une fois la fermeture confirmée par le pilote ; sans cette
@@ -1109,19 +1121,22 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   tables couvrent 2 Mio chacune : 66 pour deux transferts de 64 Mio, l'ancien
   et le nouveau pendant un remplacement ; 17 pour le tas ; 5 pour l'échange ;
   le reste pour l'anneau, le programme et les niveaux supérieurs. Elles sont
-  prises à la première lecture et rendues au retrait. Quota épuisé à ce
-  moment : le noyau tue `opaled`.
+  prises à la projection et rendues au retrait. Quota épuisé à ce moment : la
+  mémoire est refusée.
 
 ### Construire et jouer
 
 ```
-outils/quartz.sh                     # Quartz et Basalte, aux révisions épinglées
 silex/construire.sh                  # opaled, opale-presente (cible nue)
 cargo run --release -p opale-banc -- premiere   # la référence, sur l'hôte
 cargo run --release -p opale-banc -- oubli      # « tout oublier », relu sur la carte
 ```
 
-Dans un arbre de Quartz (`silex/lier.sh <arbre>` construit Opale contre lui) :
+`silex/construire.sh` rapporte d'abord Quartz et Basalte aux révisions épinglées
+(`outils/quartz.sh`), et refuse toute dépendance prise ailleurs
+(`outils/arbres.sh`) : aucun arbre voisin n'entre dans la construction.
+
+Dans un arbre de Quartz à cette révision :
 
 ```
 QUARTZ_OPALE=<opale>/silex/target/x86_64-unknown-none/release scripts/services.sh opale
@@ -1159,14 +1174,31 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   oubli, aucun bloc, tenu ou rendu, ne porte un pixel ou une couleur confiés ;
   sans l'effacement, le même essai les retrouve.
 
+- `silex/essais/reprise.py` (2026-12-26, binaires `OPALE_ESSAI=reprise`,
+  `opaled` livré, Quartz 0.41.0) : le client reprend la mémoire qu'il a prêtée.
+  Sans que le moteur y touche, « tout oublier » répond fait et la même séance
+  montre l'image suivante ; juste avant une lecture, le moteur meurt sans un mot
+  de plus, l'écran passe à l'image neutre puis à l'image 2D, comparées au pixel.
+
 ### Ce qui ne l'est pas
+
+- Une mémoire reprise **pendant** la lecture elle-même, et le moteur relancé
+  ensuite par `init`, ne sont pas joués.
 
 - Pas de cadence tenue ni de synchronisation avec l'affichage ; une seule
   taille ; la scène est celle d'un bureau d'essai, pas encore celle de Jaspe.
 - `opaled` ne vérifie pas que l'hôte rend sur une carte matérielle (le
   banc de l'hôte, lui, le vérifie).
-- `opaled` sert quiconque tient un point d'appel vers lui, un à la fois, et
-  ne détruit pas ses blobs un à un : la fermeture de la session rend tout.
+- Une commande du pilote sans réponse après une seconde condamne la session, et
+  tout est repris quand la carte répond enfin. `opaled` rend alors
+  `STATUS_DEVICE` sans plus toucher à l'anneau, sauf dans un cas : si c'est le
+  réveil de l'hôte qui a tardé pendant qu'une texture se décrit, il écrit encore
+  ses destructions (`CarteVulkan::texture`). Que la reprise tombe dans ce court
+  instant, et il meurt au lieu de répondre ; rien n'est dit fait à tort. Établi
+  en lisant le code, jamais vu.
+- `opaled` sert quiconque tient un point d'appel vers lui (à ne donner qu'au
+  bureau, voir plus haut), un à la fois, et ne détruit pas ses blobs un à un :
+  la fermeture de la session rend tout.
 - La fermeture non confirmée, le demandeur mort en séance, la séance
   remplacée et la fenêtre épuisée sont essayés dans leurs décisions
   (`tests/service.rs`), pas joués sur Silex.

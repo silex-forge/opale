@@ -245,6 +245,34 @@ fn a_refused_memory_whose_handle_stays_is_never_said_forgotten() {
     }
 }
 
+/// Une mémoire que son auteur a reprise pendant qu'elle était prêtée : ni
+/// page ni poignée ne reste, l'oubli est vrai et se dit, et rien n'en est
+/// retenu contre la suite.
+#[test]
+fn a_memory_taken_back_by_its_owner_is_forgotten() {
+    for asks in [[OP_WIPE, 0, 0, 0], [OP_TRANSFER, 0, 0, 0]] {
+        let mut seance = Seance::shown();
+        seance.noyau.revoke();
+        seance.ok(asks);
+        assert_eq!((seance.mapped(), seance.noyau.handles.get()), (0, 0));
+        // Une autre mémoire, prêtée ensuite, se rend comme la première.
+        seance.noyau.taken.set(false);
+        seance.lend();
+        seance.ok([OP_WIPE, 0, 0, 0]);
+        assert!(seance.coffre.fermer(&mut seance.table));
+    }
+}
+
+/// Reprise, puis lue : la faute de page a lieu. Rien ne la prévient, ne la
+/// change en refus ni ne recommence ; sur Silex, `opaled` y meurt.
+#[test]
+#[should_panic(expected = "page absente")]
+fn reading_a_memory_taken_back_is_a_fault() {
+    let mut seance = Seance::shown();
+    seance.noyau.revoke();
+    let _ = seance.ask([OP_UPDATE, pair(7, 32), whole(8, 8), 0]);
+}
+
 /// Plus de plages non retirées qu'il n'y a de place : plus rien n'est jamais
 /// dit retiré, même une fois les autres reprises.
 #[test]

@@ -30,10 +30,10 @@ opale-scene = { path = "../../crates/opale-scene" }
 opale-silex = { path = "../../crates/opale-silex" }
 opale-venus = { path = "../../crates/opale-venus" }
 opale-vulkan = { path = "../../crates/opale-vulkan" }
-basalte-manifest = { path = "../quartz/target/basalte/lib/manifest" }
-basalte-sys = { path = "../quartz/target/basalte/user/sys", features = ["alloc"] }
-quartz-rt = { path = "../quartz/services/rt" }
-quartz-wire = { path = "../quartz/crates/quartz-wire" }
+basalte-manifest = { path = "../../target/quartz/target/basalte/lib/manifest" }
+basalte-sys = { path = "../../target/quartz/target/basalte/user/sys", features = ["alloc"] }
+quartz-rt = { path = "../../target/quartz/services/rt" }
+quartz-wire = { path = "../../target/quartz/crates/quartz-wire" }
 
 [lints]
 workspace = true

@@ -9,8 +9,8 @@ licence_depot = "MIT OR Apache-2.0"
 [[dependance]]
 nom = "quartz"
 url = "https://github.com/silex-forge/quartz"
-sha = "3fa0c2214af5463ba6d54949fb99fbcc677c160d"
-version = "0.40.2"
+sha = "6500d7a4e12cb39923221525b91e9335c166aea7"
+version = "0.41.0"
 licence = "MIT OR Apache-2.0"
 nature = "frere"
 chemins = ["quartz.rev"]

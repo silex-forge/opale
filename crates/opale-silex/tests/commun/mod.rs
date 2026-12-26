@@ -11,7 +11,7 @@ use std::rc::Rc;
 use opale_rendu::Carte;
 use opale_silex::coffre::{Chevalet, Transfert, Veille};
 use opale_silex::confiee::Lecture;
-use opale_silex::projection::{Plages, Projection};
+use opale_silex::projection::{Fermeture, Plages, Projection};
 
 const PAGE: u64 = 4096;
 
@@ -26,6 +26,8 @@ pub struct Noyau {
     /// Poignées de mémoire tenues, et la fermeture refusée.
     pub handles: Cell<u32>,
     pub keeps: Cell<bool>,
+    /// La mémoire a été reprise par son auteur.
+    pub taken: Cell<bool>,
 }
 
 /// La mémoire d'un client, projetée dans ce noyau.
@@ -51,13 +53,24 @@ impl Noyau {
         Ok(most)
     }
 
+    /// `memory_revoke`, appelé par l'auteur de la mémoire : ni projection ni
+    /// poignée ne restent. Y lire est une faute de page (« page absente »).
+    pub fn revoke(&self) {
+        self.pages.borrow_mut().clear();
+        self.handles.set(0);
+        self.taken.set(true);
+    }
+
     /// `handle_close`.
-    pub fn close(&self) -> Result<(), ()> {
+    pub fn close(&self) -> Fermeture {
+        if self.taken.get() {
+            return Fermeture::Morte;
+        }
         if self.keeps.get() {
-            return Err(());
+            return Fermeture::Refusee;
         }
         self.handles.set(self.handles.get() - 1);
-        Ok(())
+        Fermeture::Faite
     }
 }
 

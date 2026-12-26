@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pose dans `target/quartz` le dépôt de Quartz à la révision de `quartz.rev`,
 # et dedans, dans `target/quartz/target/basalte`, celui de Basalte à la
-# révision que ce Quartz épingle (son `basalte.rev`) ; puis le lien
-# `silex/quartz`. Des sources seulement : rien n'y est construit, et rien
+# révision que ce Quartz épingle (son `basalte.rev`). `silex/` ne dépend que
+# d'eux (`outils/arbres.sh`). Des sources seulement : rien n'y est construit, et rien
 # n'en est commité ici.
 #
 # Sources : OPALE_QUARTZ_SOURCE et OPALE_BASALTE_SOURCE, sinon les dépôts
@@ -42,4 +42,3 @@ lire() { tr -d '[:space:]' <"$1"; }
 clone="$root/target/quartz"
 poser quartz "$(lire quartz.rev)" "$clone" "${OPALE_QUARTZ_SOURCE:-}"
 poser basalte "$(lire "$clone/basalte.rev")" "$clone/target/basalte" "${OPALE_BASALTE_SOURCE:-}"
-silex/lier.sh "$clone"
