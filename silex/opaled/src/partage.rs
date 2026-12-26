@@ -13,7 +13,7 @@ use basalte_sys::{
     handle_info, memory_map, memory_unmap,
 };
 use core::sync::atomic::{AtomicU32, Ordering};
-use opale_silex::projection::{Plages, retirer};
+use opale_silex::projection::{Plages, projeter, retirer};
 use opale_venus::ring::Shared;
 use quartz_rt::say;
 
@@ -87,30 +87,16 @@ impl Partage {
         }
         let len = usize::try_from(bytes).ok()?;
         let pages = bytes / PAGE;
-        // Une page de garde après chaque projection.
-        let span = bytes.checked_add(PAGE)?;
-        let va = PLAGES.prendre(span)?;
-        let mut done = 0;
-        while done < pages {
-            let count = pages.saturating_sub(done).min(MAX_MAP_PAGES);
-            let at = va.saturating_add(done.saturating_mul(PAGE));
-            if memory_map(
-                u64::from(INIT_SELF),
-                handle,
-                at,
-                done,
-                count,
-                ACCESS_READ | ACCESS_WRITE,
-            )
-            .is_err()
-            {
-                // Ce que l'appel refusé a projeté n'est pas connu : la plage
-                // ne ressert pas.
-                let _ = unmap(va, done);
-                return None;
-            }
-            done = done.saturating_add(count);
-        }
+        let own = u64::from(INIT_SELF);
+        let va = projeter(
+            &PLAGES,
+            pages,
+            MAX_MAP_PAGES,
+            |va, first, count| {
+                memory_map(own, handle, va, first, count, ACCESS_READ | ACCESS_WRITE).map(|_| ())
+            },
+            |va, left| memory_unmap(own, va, left),
+        )?;
         Some((va, len))
     }
 

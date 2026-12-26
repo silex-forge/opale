@@ -9,10 +9,10 @@
 )]
 
 use opale_scene::Rect;
-use opale_silex::cloture::{Bilan, Bonjour, Sessions, Usure, tenir};
+use opale_silex::cloture::{Bilan, Bonjour, Sessions, tenir};
 use opale_silex::delai::{Delai, TOURS};
-use opale_silex::garde::{Garde, REFUS, REGARD_NS, SILENCE_NS};
-use opale_silex::projection::{Plages, retirer};
+use opale_silex::garde::{Garde, REFUS, REGARD_NS, Raison, SILENCE_NS, Tour};
+use opale_silex::projection::{Plages, projeter, retirer};
 use opale_silex::remises::{Issue, Remises};
 
 struct Pilote(Vec<Bonjour>, usize);
@@ -54,30 +54,6 @@ fn a_session_is_given_back_only_if_the_driver_says_so() {
 }
 
 #[test]
-fn a_worn_window_is_said_before_it_fails_a_session() {
-    let mut usure = Usure::default();
-    assert!(!usure.usee(), "rien de joué");
-    for rank in 0..3 {
-        usure.session(100);
-        usure.pris(20);
-        usure.pris(10);
-        // 30, 60, 90 pris : la quatrième ne tiendrait pas.
-        assert_eq!(usure.usee(), rank == 2, "{rank}");
-    }
-    // Juste ce qu'il faut suffit.
-    let mut usure = Usure::default();
-    usure.session(60);
-    usure.pris(30);
-    assert!(!usure.usee());
-    // La plus grosse compte, pas la dernière.
-    usure.session(90);
-    usure.pris(1);
-    assert!(!usure.usee());
-    usure.session(60);
-    assert!(usure.usee());
-}
-
-#[test]
 fn a_delay_ends_even_without_a_clock() {
     let mut delai = Delai::new(Some(100), 50);
     assert!(!delai.passe(Some(100)));
@@ -94,24 +70,79 @@ fn a_delay_ends_even_without_a_clock() {
     assert_eq!(turns, Some(TOURS as usize));
 }
 
+fn alive() -> bool {
+    false
+}
+
 #[test]
-fn a_session_ends_with_its_owner_and_goes_to_another_after_a_silence() {
+fn a_session_ends_with_its_owner() {
     let mut garde = Garde::new(7, 1000);
-    assert_eq!(garde.reveil(), 1000 + REGARD_NS);
-    assert!(!garde.regard(999 + REGARD_NS));
-    assert!(garde.regard(1000 + REGARD_NS));
-    // Regardé : le prochain regard est plus tard.
-    assert!(!garde.regard(1001 + REGARD_NS));
-    assert_eq!(garde.reveil(), 1000 + 2 * REGARD_NS);
-    // Elle est à celui qui l'a ouverte.
-    assert!(garde.entendu(7, 5000));
-    assert!(!garde.entendu(8, 6000));
-    assert!(garde.prenable(7, 6000));
-    assert!(!garde.prenable(8, 4999 + SILENCE_NS));
-    assert!(
-        garde.prenable(8, 5000 + SILENCE_NS),
-        "le bruit d'un autre ne la garde pas"
+    let look = 1000 + REGARD_NS;
+    // Avant l'heure, le témoin n'est pas regardé.
+    let early = garde.tour(Some(look - 1), || unreachable!());
+    assert_eq!(early, Tour::Attendre(look));
+    // Vivant : le regard suivant est plus tard.
+    assert_eq!(
+        garde.tour(Some(look), alive),
+        Tour::Attendre(look + REGARD_NS)
     );
+    let dead = garde.tour(Some(look + REGARD_NS), || true);
+    assert_eq!(dead, Tour::Finir(Raison::Mort));
+    // Elle est à celui qui l'a ouverte.
+    assert!(garde.entendu(7, Some(5000)));
+    assert!(!garde.entendu(8, Some(6000)));
+}
+
+/// Vivant mais muet : ses ressources sont reprises, sans qu'un autre ait à
+/// demander la place ; le bruit d'un autre ne compte pas.
+#[test]
+fn a_silent_owner_loses_its_session() {
+    let mut garde = Garde::new(7, 0);
+    assert!(garde.entendu(7, Some(5000)));
+    let end = 5000 + SILENCE_NS;
+    let mut now = 5000;
+    let last = loop {
+        garde.entendu(8, Some(now));
+        match garde.tour(Some(now), alive) {
+            Tour::Attendre(wake) => {
+                assert!(wake > now && wake <= now + REGARD_NS && wake <= end);
+                now = wake;
+            }
+            Tour::Finir(reason) => break reason,
+        }
+    };
+    assert_eq!((last, now), (Raison::Silence, end));
+    // Un mot de lui la garde.
+    let mut garde = Garde::new(7, 0);
+    garde.entendu(7, Some(SILENCE_NS - 1));
+    assert!(matches!(
+        garde.tour(Some(SILENCE_NS), alive),
+        Tour::Attendre(_)
+    ));
+}
+
+/// Une horloge qui refuse, ou qui dit n'importe quoi, ne donne jamais une
+/// attente sans fin.
+#[test]
+fn a_clock_error_never_stops_the_watch() {
+    let mut garde = Garde::new(7, 1000);
+    assert_eq!(garde.tour(None, alive), Tour::Finir(Raison::Horloge));
+    // Un message reçu sans heure ne repousse rien.
+    let mut garde = Garde::new(7, 1000);
+    assert!(garde.entendu(7, None));
+    let late = garde.tour(Some(1000 + SILENCE_NS), alive);
+    assert_eq!(late, Tour::Finir(Raison::Silence));
+    // Au bout des nombres.
+    let mut garde = Garde::new(7, u64::MAX);
+    assert_eq!(garde.tour(Some(5), alive), Tour::Attendre(5 + REGARD_NS));
+    for now in [u64::MAX - 1, u64::MAX] {
+        let mut garde = Garde::new(7, now);
+        assert!(matches!(garde.tour(Some(now), alive), Tour::Finir(_)));
+    }
+    // Une heure qui recule ne repousse pas le regard.
+    let mut garde = Garde::new(7, 100 * REGARD_NS);
+    let back = garde.tour(Some(REGARD_NS), alive);
+    assert_eq!(back, Tour::Attendre(2 * REGARD_NS));
 }
 
 #[test]
@@ -125,7 +156,7 @@ fn a_kernel_that_keeps_refusing_ends_the_session() {
     let mut garde = Garde::new(7, 0);
     for _ in 0..3 * REFUS {
         assert!(!garde.refus());
-        garde.entendu(8, 1);
+        garde.entendu(8, Some(1));
     }
 }
 
@@ -206,48 +237,136 @@ fn at(x: i32) -> Rect {
 fn an_output_is_free_only_once_its_reader_says_so() {
     let mut remises = Remises::new(2);
     assert!(remises.place());
-    let first = remises.remettre(0x101, at(0));
-    assert_eq!(
-        (first.generation, first.zone, first.neuve),
-        (1, at(0), true)
-    );
+    let first = remises.remettre(0x101, at(0)).unwrap();
+    assert_eq!((first.generation, first.zone), (1, at(0)));
     assert!(remises.place());
-    let second = remises.remettre(0x102, at(20));
-    assert!(second.neuve);
+    // Une sortie ne porte pas deux générations.
+    assert_eq!(remises.remettre(0x101, at(0)), None);
+    let second = remises.remettre(0x102, at(20)).unwrap();
+    assert_eq!(second.generation, 2);
     assert!(!remises.place(), "les deux sont dehors");
+    assert_eq!(remises.remettre(0x103, at(0)), None);
     // Une génération jamais remise ne rend rien.
     assert_eq!(remises.regler(3, Issue::Montree), None);
     assert_eq!(remises.regler(0, Issue::Montree), None);
-    // La seconde montrée rend aussi la première, qui ne le sera plus.
-    let freed = remises.regler(2, Issue::Montree).unwrap();
-    let mut freed: Vec<u32> = freed.into_iter().flatten().collect();
-    freed.sort_unstable();
-    assert_eq!(freed, [0x101, 0x102]);
+    // La seconde réglée ne rend qu'elle : la première est peut-être lue.
+    assert_eq!(remises.regler(2, Issue::Montree), Some(0x102));
     assert_eq!(remises.regler(2, Issue::Montree), None, "dite une fois");
     assert!(remises.place());
-    assert!(!remises.remettre(0x101, at(0)).neuve, "déjà offerte");
+    assert_eq!(remises.remettre(0x101, at(0)), None, "encore dehors");
+    assert_eq!(remises.regler(1, Issue::Laissee), Some(0x101));
+    assert_eq!(remises.remettre(0x101, at(0)).unwrap().generation, 3);
 }
 
 #[test]
 fn what_an_image_left_aside_had_changed_is_said_again() {
     let mut remises = Remises::new(2);
-    let both = Rect::new(0, 0, 30, 10);
-    let one = remises.remettre(1, at(0)).generation;
+    let one = remises.remettre(1, at(0)).unwrap().generation;
     remises.regler(one, Issue::Montree).unwrap();
     // Une fenêtre se déplace dans une image laissée ; la suivante ne change
     // qu'une ligne ailleurs : la zone dite couvre les deux.
-    let two = remises.remettre(2, at(0)).generation;
+    let two = remises.remettre(2, at(0)).unwrap().generation;
     remises.regler(two, Issue::Laissee).unwrap();
-    let three = remises.remettre(1, at(20));
-    assert_eq!(three.zone, both);
+    let three = remises.remettre(1, at(20)).unwrap();
+    assert_eq!(three.zone, Rect::new(0, 0, 30, 10));
     // Encore dehors, elle n'est pas montrée : la suivante la redit.
-    let four = remises.remettre(2, at(40));
+    let four = remises.remettre(2, at(40)).unwrap();
     assert_eq!(four.zone, Rect::new(0, 0, 50, 10));
     // La troisième montrée : il manque la quatrième seule.
     remises.regler(three.generation, Issue::Montree).unwrap();
-    let five = remises.remettre(1, at(60));
+    let five = remises.remettre(1, at(60)).unwrap();
     assert_eq!(five.zone, Rect::new(40, 0, 30, 10));
-    // Tout montré : rien d'avant.
+    // La cinquième montrée, avant que la quatrième soit réglée.
     remises.regler(five.generation, Issue::Montree).unwrap();
-    assert_eq!(remises.remettre(2, at(0)).zone, at(0));
+    let six = remises.remettre(1, at(0)).unwrap();
+    assert_eq!(six.zone, at(0));
+    // La quatrième dite montrée après une plus récente : l'écran peut porter
+    // l'une ou l'autre, ce qui a changé après elle est redit.
+    remises.regler(four.generation, Issue::Montree).unwrap();
+    remises.regler(six.generation, Issue::Laissee).unwrap();
+    let seven = remises.remettre(2, at(100)).unwrap();
+    assert_eq!(seven.zone, Rect::new(0, 0, 110, 10));
+}
+
+/// Au rebouclage, la génération 1 vient après la dernière : aucune n'est
+/// nulle, et les zones restent justes, quel que soit l'ordre des réponses.
+#[test]
+fn generations_keep_their_order_when_they_wrap() {
+    let mut remises = Remises::suite(2, u32::MAX - 1);
+    let last = remises.remettre(1, at(0)).unwrap();
+    let first = remises.remettre(2, at(20)).unwrap();
+    assert_eq!((last.generation, first.generation), (u32::MAX, 1));
+    // La plus récente montrée : rien ne manque.
+    assert_eq!(remises.regler(1, Issue::Montree), Some(2));
+    let next = remises.remettre(2, at(60)).unwrap();
+    assert_eq!((next.generation, next.zone), (2, at(60)));
+    // L'ancienne, dite ensuite, n'est pas prise pour la plus récente : ce
+    // qu'elle ignore est redit, sans oublier le reste.
+    assert_eq!(remises.regler(u32::MAX, Issue::Montree), Some(1));
+    let after = remises.remettre(1, at(80)).unwrap();
+    assert_eq!(after.zone, Rect::new(20, 0, 70, 10));
+    // Dans l'ordre à travers le bout : la plus récente l'emporte.
+    let mut remises = Remises::suite(2, u32::MAX - 1);
+    remises.remettre(1, at(0)).unwrap();
+    remises.remettre(2, at(20)).unwrap();
+    remises.regler(u32::MAX, Issue::Montree).unwrap();
+    remises.regler(1, Issue::Montree).unwrap();
+    assert_eq!(remises.remettre(1, at(60)).unwrap().zone, at(60));
+}
+
+/// Une projection refusée en route rend sa plage, si ce qui était projeté
+/// est retiré.
+#[test]
+fn a_refused_projection_gives_its_range_back() {
+    const BASE: u64 = 1 << 30;
+    let plages = Plages::new(BASE, BASE + 5 * 4096);
+    // Quatre pages et leur garde : toute la réserve. Refusée au deuxième
+    // appel, mille fois.
+    for _ in 0..1000 {
+        let (mut mapped, mut removed) = (Vec::new(), Vec::new());
+        let refused = projeter(
+            &plages,
+            4,
+            2,
+            |va, first, count| {
+                mapped.push((va, first, count));
+                if first == 0 { Ok(()) } else { Err(()) }
+            },
+            |va, left| {
+                removed.push((va, left));
+                Ok(left)
+            },
+        );
+        assert_eq!(refused, None);
+        assert_eq!(mapped, [(BASE, 0, 2), (BASE + 2 * 4096, 2, 2)]);
+        // L'appel refusé, lui, n'a rien laissé.
+        assert_eq!(removed, [(BASE, 2)]);
+    }
+    // Refusée au premier : rien à retirer.
+    let first = projeter(&plages, 4, 4, |_, _, _| Err(()), |_, _| unreachable!());
+    assert_eq!(first, None);
+    // Acceptée : par morceaux, jusqu'au bout.
+    let mut calls = Vec::new();
+    let done = projeter(
+        &plages,
+        4,
+        3,
+        |_, first, count| {
+            calls.push((first, count));
+            Ok::<_, ()>(())
+        },
+        |_, _| unreachable!(),
+    );
+    assert_eq!((done, calls), (Some(BASE), vec![(0, 3), (3, 1)]));
+    assert_eq!(plages.prendre(4096), None, "la garde est prise aussi");
+    // Retrait refusé : la plage ne ressert pas.
+    let plages = Plages::new(BASE, BASE + 5 * 4096);
+    let step = |_, first, _| if first == 0 { Ok(()) } else { Err(()) };
+    assert_eq!(projeter(&plages, 4, 2, step, |_, _| Err(())), None);
+    assert_eq!(plages.prendre(5 * 4096), None);
+    for (pages, most) in [(0, 2), (4, 0), (u64::MAX, 2), (1 << 60, 2)] {
+        let plages = Plages::new(BASE, BASE + (1 << 20));
+        let never = |_, _, _| -> Result<(), ()> { unreachable!() };
+        assert_eq!(projeter(&plages, pages, most, never, |_, _| Ok(0)), None);
+    }
 }

@@ -38,7 +38,7 @@ use basalte_sys::{
 };
 #[cfg(not(feature = "essai-bloque"))]
 use opale_silex::cloture::tenir;
-use opale_silex::cloture::{Bilan, Bonjour, Sessions, Usure};
+use opale_silex::cloture::{Bilan, Bonjour, Sessions};
 use opale_silex::delai::Delai;
 use opale_silex::garde::REFUS;
 use opale_silex::image::{self, Seance};
@@ -49,8 +49,8 @@ use opale_vulkan::CarteVulkan;
 use partage::Partage;
 use quartz_rt::{Buffer, Line, Say, rights, say};
 use quartz_wire::accel::{
-    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_HELLO, OP_RESULT, OP_SUBMIT,
-    STATUS_BUSY, STATUS_NONE, STATUS_OK, STATUS_PENDING,
+    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_BLOB_TAKE, OP_HELLO, OP_RESULT,
+    OP_SUBMIT, STATUS_BUSY, STATUS_NONE, STATUS_OK, STATUS_PENDING, STATUS_WINDOW,
 };
 use quartz_wire::{Call, Words};
 
@@ -70,17 +70,25 @@ const RESULT_NS: u64 = 5_000_000_000;
 const STAGING: usize = 8 << 20;
 const BUDGET: u64 = 64 << 20;
 
-/// Combien de temps un service usé garde sa dernière issue.
-const LINGER_NS: u64 = 10_000_000_000;
+/// Au repos, réveil au plus tard : aucune attente n'est sans échéance.
+const REST_NS: u64 = 60_000_000_000;
 
 /// L'heure, si le noyau la donne.
 fn now() -> Option<u64> {
     clock_now(0).ok()
 }
 
-/// L'heure ; une horloge qui refuse dit que tout délai est passé.
-fn now_ns() -> u64 {
-    now().unwrap_or(u64::MAX)
+/// L'heure, redemandée si le noyau la refuse. Sans elle, plus aucun délai ne
+/// tient : le service finit, pour être relancé.
+fn hour() -> u64 {
+    for _ in 0..REFUS {
+        if let Some(now) = now() {
+            return now;
+        }
+        settle();
+    }
+    say(b"opaled: FAILED no clock\n");
+    process_exit(1)
 }
 
 /// Après une réception refusée par le noyau : laisse passer dix
@@ -103,8 +111,6 @@ struct Gpu {
     buffer: Buffer,
     /// Le témoin de vie de ce service.
     lifeline: u64,
-    /// Ce que ce service a pris de la fenêtre du pilote.
-    usure: Usure,
     /// Octets du capset de la session ouverte.
     capset: u64,
     /// Les objets de la carte dont se sert la commande bloquante.
@@ -179,16 +185,17 @@ impl Gpu {
     /// Demande un blob : sa ressource et sa poignée.
     fn blob(&mut self, bytes: u64, blob: u64) -> Option<(u32, u64)> {
         let answer = self.request([OP_BLOB_CREATE, bytes, blob, FLAG_MAPPABLE], &[], None)?;
-        if let ([STATUS_OK, resource, got, _cache], Some(handle)) = (answer.words, answer.handle) {
-            self.usure.pris(got);
-            if got == bytes
-                && let Ok(resource) = u32::try_from(resource)
-            {
-                return Some((resource, handle));
-            }
+        if let ([STATUS_OK, resource, got, _cache], Some(handle)) = (answer.words, answer.handle)
+            && got == bytes
+            && let Ok(resource) = u32::try_from(resource)
+        {
+            return Some((resource, handle));
         }
         if let Some(stray) = answer.handle {
             let _ = handle_close(stray);
+        }
+        if let [STATUS_WINDOW, ..] = answer.words {
+            say(b"opaled: driver window used up until the driver starts again\n");
         }
         None
     }
@@ -197,8 +204,7 @@ impl Gpu {
 impl Sessions for Gpu {
     fn bonjour(&mut self) -> Bonjour {
         match self.hello() {
-            Some(([STATUS_OK, capset, window, _], joined)) => {
-                self.usure.session(window);
+            Some(([STATUS_OK, capset, ..], joined)) => {
                 self.capset = capset.min(joined);
                 Bonjour::Ouverte
             }
@@ -234,8 +240,10 @@ impl Pilote for Gpu {
         (answer.words == [STATUS_OK, 0, 0, 0]).then_some(())
     }
 
+    /// Sans heure, la même toujours : la session Venus compte aussi ses
+    /// pauses, et finit par elles.
     fn now(&mut self) -> u64 {
-        now_ns() / 1000
+        now().unwrap_or(0) / 1000
     }
 
     fn pause(&mut self, micros: u32) {
@@ -246,10 +254,21 @@ impl Pilote for Gpu {
 }
 
 impl Gpu {
-    /// Offre à qui tient l'écran l'image qui commence ce blob.
+    /// Remet à qui tient l'écran l'image qui commence ce blob : elle n'est
+    /// plus écrite avant d'être reprise ([`Gpu::take`]).
     fn offer(&mut self, resource: u32, (width, height): (u32, u32), stride: u32) -> Option<()> {
         let size = u64::from(width) | u64::from(height) << 32;
-        let words = [OP_BLOB_OFFER, u64::from(resource), size, u64::from(stride)];
+        self.told([OP_BLOB_OFFER, u64::from(resource), size, u64::from(stride)])
+    }
+
+    /// Reprend l'image de ce blob, pour la réécrire : le pilote répond une fois
+    /// sa dernière copie finie, et ne la montre plus.
+    fn take(&mut self, resource: u32) -> Option<()> {
+        self.told([OP_BLOB_TAKE, u64::from(resource), 0, 0])
+    }
+
+    /// Une demande dont la réponse n'est qu'un état ; il doit être bon.
+    fn told(&mut self, words: Words) -> Option<()> {
         let answer = self.request(words, &[], None)?;
         if let Some(stray) = answer.handle {
             let _ = handle_close(stray);
@@ -412,7 +431,6 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
     let mut gpu = Gpu {
         buffer,
         lifeline,
-        usure: Usure::default(),
         capset: 0,
         #[cfg(feature = "essai-bloque")]
         seen: None,
@@ -423,26 +441,11 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
     let mut outcome: Option<(u64, Words)> = None;
     let mut refused = 0_u8;
     loop {
-        // Une session de plus ne tiendrait pas dans la fenêtre du pilote,
-        // qui ne ressert qu'à la mort de ce service : l'issue prise, il
-        // finit, et une relance repart d'une fenêtre entière.
-        let worn = gpu.usure.usee();
-        if worn && outcome.is_none() {
-            say(b"opaled: driver window used up, leaving to be started again\n");
-            process_exit(0)
-        }
-        let deadline = if worn {
-            now_ns().saturating_add(LINGER_NS)
-        } else {
-            u64::MAX
-        };
+        let deadline = hour().saturating_add(REST_NS);
         gpu.buffer.accept(1);
         let message = match receive(ENDPOINT, deadline) {
             Ok(message) => message,
-            Err(Error::TimedOut) => {
-                outcome = None;
-                continue;
-            }
+            Err(Error::TimedOut) => continue,
             Err(_) => {
                 refused = refused.saturating_add(1);
                 if refused >= REFUS {
@@ -475,11 +478,6 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
             answer([image::STATUS_BAD_REQUEST, 0, 0, 0]);
             continue;
         };
-        if worn {
-            let _ = handle_close(handle);
-            answer([image::STATUS_BUSY, 0, 0, 0]);
-            continue;
-        }
         if let Some(Seance::Open(width, height)) =
             image::seance(call.label, call.words, call.handles)
         {

@@ -13,7 +13,7 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.12.1** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
+**État : 0.12.2** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
 la carte le porte à l'écran sans le processeur (section « La première image sur
 Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
 indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
@@ -1091,10 +1091,10 @@ presente ──(6) copie dans l'image de balayage, présentation (chemin 2D)─�
   un contexte occupé retiendrait, à la création suivante, toute la file de
   la carte virtuelle, l'écran avec (mesuré, scénario `gpu-opale-retenu`).
 - **La fenêtre du pilote** (256 Mio sur le banc) se range bout à bout, et une
-  plage confiée ne ressert pas tant qu'`opaled` vit : le noyau ne sait pas
-  encore retirer une projection (demande OB-6). `opaled` compte ce qu'il a
-  pris ; quand le reste ne suffit plus à sa plus grosse session, il finit
-  entre deux, l'issue prise, et doit être relancé (`cloture::Usure`).
+  plage confiée ne ressert plus tant que vit le **pilote** : le noyau ne sait
+  pas encore retirer une projection (demande OB-6), et relancer `opaled` n'y
+  change rien. Épuisée, chaque séance est refusée (`STATUS_DEVICE`) jusqu'à la
+  relance du pilote ; l'écran garde le chemin 2D.
 - **Une session est rendue à coup sûr** (`cloture::tenir`) : `STATUS_OK`
   n'est dit qu'une fois la fermeture confirmée par le pilote ; sans cette
   preuve le service meurt, et son témoin de vie fait rendre le reste.
@@ -1127,12 +1127,17 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   présente la sienne.
 - **À qui est la séance** (`garde`) : à qui l'a ouverte, qui joint un témoin
   de vie ; mort, elle est fermée dans la seconde. Les autres reçoivent
-  `STATUS_BUSY` ; après dix secondes de silence, une autre ouverture peut la
-  remplacer. Un bureau immobile que personne ne remplace garde son image.
+  `STATUS_BUSY`. Vivant mais muet pendant trente secondes, il la perd aussi, et
+  l'écran avec : un bureau immobile dit `OP_KEEP` de temps en temps. Sans
+  horloge, la séance se ferme, puis le service finit pour être relancé :
+  aucune attente n'est sans échéance.
 - **Une sortie lue n'est pas réécrite** (`remises`) : chaque image a une
-  génération, et l'appelant dit avec `OP_DRAW` si la précédente a été montrée
-  ou laissée. Les zones d'une image partent de la dernière **montrée**. Une
-  sortie n'est offerte à l'écran qu'après sa première copie, qui est entière.
+  génération, et l'appelant dit avec `OP_DRAW` si l'une d'elles a été montrée
+  ou laissée ; cela ne rend qu'elle. Les zones d'une image partent de la
+  dernière **montrée**. Une sortie est remise au pilote après chaque image, et
+  reprise (`OP_BLOB_TAKE`) avant d'être réécrite : entre les deux, le pilote
+  refuse de la montrer. Rien n'empêche un moteur qui triche d'écrire pendant la
+  copie ; il ne mêle que ses propres images.
 - La séance tient sa mémoire jusqu'au bout : 31 696 Kio en 1280 × 800 pour
   le bureau d'essai,
   tampon de téléversement de 8 Mio compris.

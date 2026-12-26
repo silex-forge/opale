@@ -48,36 +48,3 @@ pub fn tenir<P: Sessions, R>(pilote: &mut P, jouer: impl FnOnce(&mut P) -> R) ->
         _ => Bilan::Incertaine(outcome),
     }
 }
-
-/// Ce que ce processus a déjà pris de la fenêtre du pilote. Une plage
-/// confiée ne ressert pas tant que le processus vit (le pilote ne sait pas
-/// lui retirer sa projection) : quand il ne reste pas de quoi rejouer la
-/// plus grosse session, il vaut mieux finir entre deux que pendant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Usure {
-    window: u64,
-    spent: u64,
-    session: u64,
-    most: u64,
-}
-
-impl Usure {
-    /// Une session commence, dans une fenêtre de `window` octets.
-    pub const fn session(&mut self, window: u64) {
-        self.window = window;
-        self.session = 0;
-    }
-
-    /// Un blob de `bytes` octets a été reçu.
-    pub fn pris(&mut self, bytes: u64) {
-        self.spent = self.spent.saturating_add(bytes);
-        self.session = self.session.saturating_add(bytes);
-        self.most = self.most.max(self.session);
-    }
-
-    /// Une session de plus risque de ne pas tenir.
-    #[must_use]
-    pub const fn usee(&self) -> bool {
-        self.window.saturating_sub(self.spent) < self.most
-    }
-}

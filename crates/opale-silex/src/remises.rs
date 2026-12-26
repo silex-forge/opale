@@ -2,14 +2,16 @@
 //! deviennent.
 //!
 //! Chaque image a une **génération**. Celui qui la reçoit dit, en demandant
-//! la suivante, ce qu'il en a fait ([`Issue`]) : montrée, la copie de
-//! l'écran est finie ; ou laissée. Les deux rendent la sortie, et celles
-//! d'avant. Une sortie pas rendue n'est pas réécrite : sans sortie libre,
-//! l'image suivante attend ([`Remises::place`]).
+//! une suivante, ce qu'il en a fait ([`Issue`]) : montrée, la copie de
+//! l'écran est finie ; ou laissée. Les deux rendent **sa** sortie, et elle
+//! seule : une image d'avant peut être encore lue. Une sortie pas rendue
+//! n'est pas réécrite : sans sortie libre, l'image suivante attend
+//! ([`Remises::place`]).
 //!
 //! **Les zones** dites avec une image partent de la dernière **montrée**,
 //! et non de la dernière rendue : ce qu'une image laissée avait changé est
 //! redit avec la suivante, sans quoi l'écran garderait les pixels d'avant.
+//! Chaque image dehors retient donc ce qui a changé après elle.
 
 use opale_scene::Rect;
 use opale_vulkan::MAX_OUTPUTS;
@@ -30,17 +32,14 @@ pub struct Remise {
     pub generation: u32,
     /// Ce qui a changé depuis la dernière image montrée.
     pub zone: Rect,
-    /// Sa sortie n'a jamais été remise : elle vient d'être remplie en
-    /// entier, et peut maintenant être offerte à l'écran.
-    pub neuve: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dehors {
     generation: u32,
     resource: u32,
-    /// Ce que cette image seule a changé.
-    zone: Rect,
+    /// Ce qu'ont changé les images d'après.
+    after: Rect,
 }
 
 /// Les images d'une séance.
@@ -49,21 +48,25 @@ pub struct Remises {
     outputs: usize,
     last: u32,
     out: [Option<Dehors>; MAX_OUTPUTS],
-    /// Ce qu'ont changé les images laissées.
+    /// Ce qui a changé depuis la dernière image montrée.
     missed: Rect,
-    offered: [u32; MAX_OUTPUTS],
 }
 
 impl Remises {
     /// Une séance de `outputs` sorties, rien de remis.
     #[must_use]
     pub const fn new(outputs: usize) -> Self {
+        Self::suite(outputs, 0)
+    }
+
+    /// Comme [`Remises::new`], la génération `last` étant la dernière prise.
+    #[must_use]
+    pub const fn suite(outputs: usize, last: u32) -> Self {
         Self {
             outputs,
-            last: 0,
+            last,
             out: [None; MAX_OUTPUTS],
             missed: Rect::new(0, 0, 0, 0),
-            offered: [0; MAX_OUTPUTS],
         }
     }
 
@@ -73,50 +76,43 @@ impl Remises {
         self.out.iter().flatten().count() < self.outputs
     }
 
-    /// L'image de cette génération a eu cette issue. Rend les sorties
-    /// rendues, la sienne et celles d'avant ; rien si elle n'est pas dehors.
-    pub fn regler(&mut self, generation: u32, issue: Issue) -> Option<[Option<u32>; MAX_OUTPUTS]> {
-        let mut known = self.out.iter().flatten();
-        if !known.any(|out| out.generation == generation) {
-            return None;
-        }
-        let mut freed = [None; MAX_OUTPUTS];
-        for (slot, freed) in self.out.iter_mut().zip(&mut freed) {
-            if let Some(out) = *slot
-                && out.generation <= generation
-            {
-                *freed = Some(out.resource);
-                self.missed = self.missed.union(&out.zone);
-                *slot = None;
-            }
-        }
-        // La zone dite avec elle couvrait déjà tout ce qui la précède.
+    /// L'image de cette génération a eu cette issue. Rend sa sortie, à
+    /// réécrire ; rien si elle n'est pas dehors.
+    pub fn regler(&mut self, generation: u32, issue: Issue) -> Option<u32> {
+        let mut slots = self.out.iter_mut();
+        let slot = slots.find(|slot| slot.is_some_and(|out| out.generation == generation))?;
+        let out = slot.take()?;
         if issue == Issue::Montree {
-            self.missed = Rect::new(0, 0, 0, 0);
+            // Vrai aussi d'une image dite après une plus récente : ce qui l'a
+            // suivie contient ce qui a suivi l'autre. Les générations, qui
+            // rebouclent, n'ont donc pas à se comparer.
+            self.missed = out.after;
         }
-        Some(freed)
+        Some(out.resource)
     }
 
-    /// L'image de `zone` est dans la sortie `resource`.
-    pub fn remettre(&mut self, resource: u32, zone: Rect) -> Remise {
-        self.last = self.last.checked_add(1).unwrap_or(1);
-        let before = self.out.iter().flatten();
-        let said = before.fold(self.missed.union(&zone), |all, out| all.union(&out.zone));
-        let neuve = !self.offered.contains(&resource);
-        if neuve && let Some(slot) = self.offered.iter_mut().find(|slot| **slot == 0) {
-            *slot = resource;
+    /// L'image de `zone` est dans la sortie `resource`. Rien si cette sortie
+    /// est déjà dehors, ou si aucune place ne reste : une sortie ne porte pas
+    /// deux générations.
+    pub fn remettre(&mut self, resource: u32, zone: Rect) -> Option<Remise> {
+        let mut known = self.out.iter().flatten();
+        if !self.place() || known.any(|out| out.resource == resource) {
+            return None;
         }
-        if let Some(slot) = self.out.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(Dehors {
-                generation: self.last,
-                resource,
-                zone,
-            });
+        self.missed = self.missed.union(&zone);
+        for out in self.out.iter_mut().flatten() {
+            out.after = out.after.union(&zone);
         }
-        Remise {
-            generation: self.last,
-            zone: said,
-            neuve,
-        }
+        let generation = self.last.checked_add(1).unwrap_or(1);
+        *self.out.iter_mut().find(|slot| slot.is_none())? = Some(Dehors {
+            generation,
+            resource,
+            after: Rect::new(0, 0, 0, 0),
+        });
+        self.last = generation;
+        Some(Remise {
+            generation,
+            zone: self.missed,
+        })
     }
 }

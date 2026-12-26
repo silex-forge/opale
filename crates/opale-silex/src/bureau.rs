@@ -339,14 +339,24 @@ impl Bureau {
         &self.scene
     }
 
-    /// Compose l'image suivante. Refusée, elle reste la suivante.
+    /// Compose l'image suivante. Refusée, elle reste la suivante. Pareille à
+    /// la précédente, elle est composée quand même, d'un pixel : sans passe,
+    /// la carte ne changerait pas de sortie, et une même sortie porterait deux
+    /// images.
     ///
     /// # Errors
     ///
     /// Celles de la carte et du planificateur.
     pub fn draw(&mut self, carte: &mut impl Carte) -> Result<Image, RenduError> {
         self.arrange(carte)?;
-        let frame = self.scene.frame();
+        let mut frame = self.scene.frame();
+        if frame.passes.is_empty() {
+            let [(back, _), ..] = self.apps;
+            self.scene
+                .damage(back, Rect::new(0, 0, 1, 1))
+                .map_err(scene_error)?;
+            frame = self.scene.frame();
+        }
         let stats = render(carte, &frame)?;
         self.scene.done();
         self.next = self.next.saturating_add(1) % IMAGES;

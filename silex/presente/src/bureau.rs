@@ -4,6 +4,7 @@
 //! capturée. Jamais livré.
 
 use basalte_sys::{Rights, handle_duplicate, memory_create};
+use opale_silex::garde::SILENCE_NS;
 use opale_silex::image;
 use opale_silex::remises::Issue;
 use quartz_fb::RawRect;
@@ -127,20 +128,44 @@ pub fn play(buffer: &mut Buffer, screen: RawRect) {
     }
     // Le moteur écrit dans ses deux sorties, et personne ne présente :
     // l'écran ne doit pas changer.
-    for _ in 0..2 {
-        desk.draw();
-    }
+    let (left, ..) = desk.draw();
+    desk.draw();
     say(b"presente: two more images drawn, none presented\n");
+    // La première, rendue sans être montrée, est reprise par le moteur : le
+    // pilote refuse de la montrer.
+    match gpu::show_blob(&mut link(desk.buffer), left, &[]) {
+        Err(gpu::Error::Refused(gpu::STATUS_NO_BLOB)) => {
+            say(b"presente: output taken back is refused\n");
+        }
+        _ => fail(b"output taken back still shown"),
+    }
+    // Un bureau immobile garde sa séance.
+    if ask(desk.buffer, [image::OP_KEEP, 0, 0, 0], None, CALL_NS)
+        != Some([image::STATUS_OK, 0, 0, 0])
+    {
+        fail(b"session not kept");
+    }
     let _ = quartz_rt::pause(HOLD_NS);
     // Fermée : l'écran est à l'image neutre du pilote, jusqu'à ce que son
     // détenteur présente.
     request(buffer, CLOSE, None);
     say(b"presente: desk closed\n");
     again(buffer, screen);
-    // Une seconde séance, dont le moteur meurt à la fermeture
-    // (`opaled` construit avec `essai-bureau`) sans rien rendre.
+    // Une séance où ce processus vit, mais ne dit plus rien : le moteur la
+    // ferme de lui-même, et l'écran perd son image.
     let (mut desk, _) = Desk::open(buffer, witness, screen);
     desk.show(images);
+    let _ = quartz_rt::pause(SILENCE_NS);
+    let refused = Some([image::STATUS_BAD_REQUEST, 0, 0, 0]);
+    if ask(buffer, [image::OP_KEEP, 0, 0, 0], None, CALL_NS) != refused {
+        fail(b"silent session kept");
+    }
+    say(b"presente: silent desk closed by its renderer\n");
+    again(buffer, screen);
+    // Une dernière séance, dont le moteur meurt à la fermeture
+    // (`opaled` construit avec `essai-bureau`) sans rien rendre.
+    let (mut desk, _) = Desk::open(buffer, witness, screen);
+    desk.show(images.saturating_add(1));
     let _ = ask(buffer, CLOSE, None, CALL_NS);
     say(b"presente: desk left by its renderer\n");
     again(buffer, screen);

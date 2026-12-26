@@ -1,5 +1,28 @@
 # Journal des versions d'Opale
 
+## 0.12.2 — 2026-12-26 · « Rien n'attend sans fin »
+
+Sujet sensible (ce que l'écran montre, mémoire partagée). Suites de la
+relecture de la 0.12.1. Demande le pilote de Quartz de la même passe.
+
+- **Horloge en panne** : elle ne suspend plus la surveillance du témoin de
+  vie. La séance se ferme, puis `opaled` finit pour être relancé. Plus aucune
+  réception sans échéance, au repos non plus.
+- **Propriétaire vivant mais muet** : sa séance est fermée après trente
+  secondes, sans attendre une autre ouverture ; `OP_KEEP` garde celle d'un
+  bureau immobile. Rupture du protocole provisoire : une séance n'est plus
+  prenable par un autre.
+- **Un acquittement ne rend que son image** : la précédente peut être encore
+  lue. Les générations ne se comparent plus : leur rebouclage est sans effet.
+- **Remise et restitution** : une sortie est remise au pilote après chaque
+  image et reprise avant d'être réécrite.
+- **Projection refusée en route** : la plage d'adresses est rendue.
+- **Image sans changement** : composée quand même, d'un pixel ; une sortie ne
+  porte plus deux générations.
+- **Fenêtre du pilote** : `opaled` ne finit plus quand elle s'épuise, sa mort
+  ne la rendant plus. Le décompte (`cloture::Usure`) et son échéance, qu'un
+  flot de messages repoussait, sont retirés.
+
 ## 0.12.1 — 2026-12-25 · « Ce qui est ouvert se referme »
 
 Sujet sensible (ce que l'écran montre, mémoire partagée). Suites d'une

@@ -18,6 +18,7 @@
 //! | — son issue | [`OP_RESULT`] | état, images de la séance, 0, 0 |
 //! | l'image suivante | [`OP_DRAW`], génération de l'image d'avant (0 : rien à en dire), 0 : montrée ou 1 : laissée, 0 | [`STATUS_PENDING`], ou un refus |
 //! | — son issue | [`OP_RESULT`] | état, ressource et génération ([`remise`]), zone changée depuis la dernière image montrée (rectangle du protocole d'écran), durée du rendu en microsecondes |
+//! | garder la séance | [`OP_KEEP`], 0, 0, 0 | [`STATUS_OK`] aussitôt, sans issue à chercher |
 //! | fermer la séance | [`OP_CLOSE`], 0, 0, 0 | [`STATUS_PENDING`], ou un refus |
 //! | — son issue | [`OP_RESULT`] | état, 0, 0, 0 : tout est rendu à la carte |
 //! | l'issue | [`OP_RESULT`], 0, 0, 0 | état, largeur, hauteur, commandes Venus exécutées |
@@ -25,15 +26,20 @@
 //! # Une séance
 //!
 //! Elle est à qui l'a ouverte ([`crate::garde`]) : tout autre appelant
-//! reçoit [`STATUS_BUSY`], sauf pour ouvrir la sienne après un long silence
-//! de celui-là. Le **témoin de vie** est une mémoire que l'appelant paie :
-//! mort, sa séance est fermée dans la seconde. Rouvrir remplace sa propre
-//! séance.
+//! reçoit [`STATUS_BUSY`]. Le **témoin de vie** est une mémoire que
+//! l'appelant paie : mort, sa séance est fermée dans la seconde. Vivant mais
+//! muet pendant [`crate::garde::SILENCE_NS`], elle est fermée aussi, et
+//! l'écran perd son image : un bureau immobile dit [`OP_KEEP`] de temps en
+//! temps (toute demande compte). Fermée ainsi, la demande suivante reçoit
+//! [`STATUS_BAD_REQUEST`] : il rouvre. Rouvrir remplace sa propre séance.
 //!
 //! Une image est **remise** avec son issue, et sa sortie est à l'appelant
 //! jusqu'à ce qu'il dise ce qu'il en a fait ([`crate::remises`]) : montrée,
-//! une fois la réponse du pilote graphique reçue, ou laissée. Sans sortie
-//! libre, [`STATUS_BUSY`]. Une génération qui n'est pas dehors est refusée
+//! une fois la réponse du pilote graphique reçue, ou laissée. Chaque image se
+//! règle à son tour, une par demande : régler l'une ne rend pas les autres.
+//! Rendue, sa sortie est reprise au pilote graphique, qui refuse de la montrer
+//! jusqu'à l'image suivante qu'elle portera. Sans sortie libre,
+//! [`STATUS_BUSY`]. Une génération qui n'est pas dehors est refusée
 //! ([`STATUS_BAD_REQUEST`]).
 //!
 //! La fermeture n'est dite bonne qu'une fois confirmée par le pilote
@@ -62,6 +68,8 @@ pub const OP_OPEN: u64 = 3;
 pub const OP_DRAW: u64 = 4;
 /// Demande : fermer la séance.
 pub const OP_CLOSE: u64 = 5;
+/// Demande : garder la séance, rien d'autre.
+pub const OP_KEEP: u64 = 6;
 
 /// État : image rendue et écrite.
 pub const STATUS_OK: u64 = 0;
@@ -125,6 +133,8 @@ pub enum Seance {
     Draw(Option<(u32, Issue)>),
     /// La fermer.
     Close,
+    /// La garder.
+    Keep,
 }
 
 /// La demande de séance que disent ces mots ; rien si ce n'en est pas
@@ -158,6 +168,7 @@ pub const fn seance(label: u32, words: [u64; 4], handles: u8) -> Option<Seance> 
             Some(Seance::Draw(Some((generation as u32, issue))))
         }
         [OP_CLOSE, 0, 0, 0] => Some(Seance::Close),
+        [OP_KEEP, 0, 0, 0] => Some(Seance::Keep),
         _ => None,
     }
 }

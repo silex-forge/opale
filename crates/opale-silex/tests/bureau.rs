@@ -245,7 +245,11 @@ fn a_small_screen_gets_every_image() {
         let mut bureau = Bureau::new(&mut carte).unwrap();
         for rank in 0..2 * IMAGES {
             let drawn = bureau.draw(&mut carte);
-            assert!(drawn.is_ok(), "{width}×{height}, image {rank} : {drawn:?}");
+            // Jamais vide : chaque image change de sortie.
+            assert!(
+                drawn.is_ok_and(|image| image.stats.passes > 0 && !image.zone.is_empty()),
+                "{width}×{height}, image {rank} : {drawn:?}"
+            );
         }
     }
 }

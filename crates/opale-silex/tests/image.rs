@@ -4,8 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
 use opale_silex::image::{
-    LABEL, MAX_SIDE, OP_CLOSE, OP_DRAW, OP_FRAME, OP_OPEN, OP_RESULT, STATUS_BAD_REQUEST, Seance,
-    bytes, frame, remise, result, seance,
+    LABEL, MAX_SIDE, OP_CLOSE, OP_DRAW, OP_FRAME, OP_KEEP, OP_OPEN, OP_RESULT, STATUS_BAD_REQUEST,
+    Seance, bytes, frame, remise, result, seance,
 };
 use opale_silex::remises::Issue;
 
@@ -87,7 +87,8 @@ fn a_session_is_asked_exactly() {
         Some(Seance::Draw(Some((u32::MAX, Issue::Laissee))))
     );
     assert_eq!(seance(LABEL, [OP_CLOSE, 0, 0, 0], 0), Some(Seance::Close));
-    for op in [OP_OPEN, OP_DRAW, OP_CLOSE] {
+    assert_eq!(seance(LABEL, [OP_KEEP, 0, 0, 0], 0), Some(Seance::Keep));
+    for op in [OP_OPEN, OP_DRAW, OP_CLOSE, OP_KEEP] {
         let good = if op == OP_OPEN {
             [op, 1280, 800, 0]
         } else {
@@ -115,6 +116,7 @@ fn a_session_is_asked_exactly() {
     assert_eq!(seance(LABEL, [OP_DRAW, 1, 2, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_DRAW, 1 << 32, 0, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_CLOSE, 0, 1, 0], 0), None);
+    assert_eq!(seance(LABEL, [OP_KEEP, 0, 0, 1], 0), None);
     assert_eq!(seance(LABEL, [OP_FRAME, 1280, 800, 0], 0), None);
     assert_eq!(seance(LABEL, [OP_RESULT, 0, 0, 0], 0), None);
 }

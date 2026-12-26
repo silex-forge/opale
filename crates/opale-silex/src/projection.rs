@@ -32,6 +32,40 @@ pub fn retirer<E>(va: u64, pages: u64, mut unmap: impl FnMut(u64, u64) -> Result
     true
 }
 
+/// Projette `pages` pages dans une plage neuve, `most` au plus par appel,
+/// avec une page de garde après elles ; rend son adresse. `map` reçoit
+/// l'adresse, la première page et leur nombre.
+///
+/// Un appel refusé n'a rien laissé derrière lui : Basalte retire lui-même ce
+/// qu'il avait projeté. Ceux d'avant sont retirés par `unmap`, et la plage est
+/// rendue ; si ce retrait n'est pas sûr, elle ne ressert pas.
+pub fn projeter<E>(
+    plages: &Plages,
+    pages: u64,
+    most: u64,
+    mut map: impl FnMut(u64, u64, u64) -> Result<(), E>,
+    unmap: impl FnMut(u64, u64) -> Result<u64, E>,
+) -> Option<u64> {
+    let span = pages.checked_add(1)?.checked_mul(PAGE)?;
+    if pages == 0 || most == 0 {
+        return None;
+    }
+    let va = plages.prendre(span)?;
+    let mut done = 0;
+    while done < pages {
+        let count = pages.saturating_sub(done).min(most);
+        let at = va.saturating_add(done.saturating_mul(PAGE));
+        if map(at, done, count).is_err() {
+            if retirer(va, done, unmap) {
+                plages.rendre(va, span);
+            }
+            return None;
+        }
+        done = done.saturating_add(count);
+    }
+    Some(va)
+}
+
 /// Les adresses des projections. Une plage ne ressert qu'une fois rendue
 /// ([`Plages::rendre`]), donc retirée en entier ; une plage dont le retrait
 /// n'est pas sûr ne l'est jamais.
