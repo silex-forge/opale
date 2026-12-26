@@ -17,6 +17,12 @@ source d'`opale-vk`.
   (`LICENSE-APACHE`, `LICENSE-MIT`) ; la licence MIT du dépôt d'origine est
   recopiée ici telle quelle.
 
+Un quatrième fichier en vient, hors de ce dossier :
+`crates/opale-vk/tests/reference/harnais/vn_ring.h`, copie exacte de
+`tests/vn_ring.h` (Copyright 2020 Google LLC, MIT, texte dans
+`LICENSE-venus-protocol`). Il ne sert qu'à compiler, à la main et sur l'hôte,
+les encodeurs de référence.
+
 Le générateur Python de venus-protocol (`vn_protocol.py`) n'est **pas**
 repris : `opale-gen` est écrit pour Opale, en Rust, sans dépendance.
 

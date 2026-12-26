@@ -5,7 +5,7 @@
 #         ./check.sh --carte    (en plus : l'essai de bout en bout contre
 #                                virgl_test_server et la carte de l'hôte)
 #
-# Étapes : sommes des fichiers tiers, format, dépendances (aucune tierce
+# Étapes : sommes des fichiers tiers, dépendances git, rien de personnel, format, dépendances (aucune tierce
 # dans le produit), en-têtes des crates, clippy, construction sans `std`,
 # essais (dont : source engendré à jour, modules SPIR-V à jour),
 # documentation.
@@ -43,6 +43,15 @@ step "fichiers tiers : sommes de tiers/venus"
 step "licences tierces : LICENCES-TIERCES.md à jour"
 outils/licences.sh | diff -q - LICENCES-TIERCES.md >/dev/null \
     || fail "LICENCES-TIERCES.md ne correspond plus au Cargo.lock : outils/licences.sh > LICENCES-TIERCES.md"
+
+step "dépendances git : dependances.toml"
+outils/dependances.sh
+
+step "rien de personnel dans les fichiers suivis"
+if git ls-files -z -- . ':!tiers' | xargs -0 grep -nIE \
+    '/home/[a-z]|/Users/[A-Za-z]|[A-Za-z0-9._-]+@[A-Za-z0-9-]+\.[a-z]{2,}' --; then
+    fail "chemin de machine ou adresse dans un fichier suivi"
+fi
 
 step "format"
 cargo fmt --all --check
@@ -96,15 +105,17 @@ if grep -rnw --include='*.rs' 'unsafe' silex/opaled/src silex/presente/src \
 fi
 (cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
 
-# Les services de Silex dépendent de Quartz et de Basalte : construits
-# seulement si `silex/lier.sh <arbre de Quartz>` a posé le lien.
-if [[ -e silex/quartz/services/rt/Cargo.toml ]]; then
-    step "silex/ : clippy et construction (opaled, opale-presente)"
-    silex/construire.sh clippy
-    silex/construire.sh
+# Les services de Silex dépendent de Quartz et de Basalte, aux révisions
+# épinglées, sauf si `silex/lier.sh` a désigné un autre arbre (travail en cours).
+if [[ -L silex/quartz && "$(readlink -f silex/quartz)" != "$PWD/target/quartz" ]]; then
+    step "silex/ : ATTENTION, lié à un autre arbre que quartz.rev ($(git -C silex/quartz rev-parse --short HEAD))"
 else
-    step "silex/ : NON construit (silex/quartz absent : silex/lier.sh <arbre de Quartz>)"
+    step "silex/ : Quartz et Basalte aux révisions épinglées"
+    outils/quartz.sh
 fi
+step "silex/ : clippy et construction (opaled, opale-presente)"
+silex/construire.sh clippy
+silex/construire.sh
 
 if [[ "$mode" == "--carte" ]]; then
     step "bout en bout : virgl_test_server --venus et la carte de l'hôte"

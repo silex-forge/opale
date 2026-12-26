@@ -2,7 +2,7 @@
 # de Quartz (`quartz-rt`, `quartz-wire`) et de Basalte (`basalte-sys`), que
 # le produit `no_std` d'Opale ne connaît pas. Le lien `quartz` (ignoré par
 # git) désigne un arbre de Quartz dont `scripts/basalte.sh` a rapporté
-# Basalte : `silex/lier.sh <arbre de Quartz>` le pose.
+# Basalte : `outils/quartz.sh` le pose, à la révision de `quartz.rev`.
 [workspace]
 resolver = "3"
 members = ["opaled", "presente"]
@@ -11,7 +11,7 @@ members = ["opaled", "presente"]
 exclude = ["quartz"]
 
 [workspace.package]
-version = "0.12.3"
+version = "0.12.4"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/opale"

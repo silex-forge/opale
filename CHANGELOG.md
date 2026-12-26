@@ -1,5 +1,19 @@
 # Journal des versions d'Opale
 
+## 0.12.4 — 2026-12-26 · « Un clone suffit »
+
+Aucun changement de comportement.
+
+- **Construction depuis un clone neuf** : `quartz.rev` et `dependances.toml`
+  épinglent Quartz, et Basalte par lui ; `outils/quartz.sh` les rapporte. La
+  porte et la CI construisent désormais aussi `opaled` et le présentateur.
+- **Porte** : dépendances git vérifiées par l'outil de Grès, rien de personnel
+  dans les fichiers suivis, verrou de `silex/` respecté (`--locked`).
+- **Provenance** : `vn_ring.h`, en-tête du harnais de référence, vient de
+  venus-protocol (MIT) ; c'est écrit.
+- **README** : ce qu'Opale fait et ses limites d'abord ; les relectures passent
+  dans `docs/relectures.md`.
+
 ## 0.12.3 — 2026-12-26 · « Un refus ne prend rien »
 
 Sujet sensible (ce que l'écran montre, mémoire partagée). Suites de la
@@ -421,7 +435,7 @@ machine, et l'image est celle de la référence, au pixel.
   création s'arrêtait en route n'était jamais détruite.
 - **Banc** : `opale-banc composition [scènes]`, `anneau`, `tout` ;
   `./check.sh --carte` joue tout.
-- **Prouvé sur la carte de la machine** (Intel intégrée, Mesa 26.3.2,
+- **Prouvé sur la carte de la machine** (carte intégrée, Mesa 26.3.2,
   virglrenderer 1.3.0) : 300 scènes de 60 pas, les graines de la carte
   logicielle, 41 747 700 pixels relus, **tolérance 0, écart 0** (constat M1
   de la relecture) ; sans l'arrondi du nuanceur, la deuxième scène diffère
@@ -518,7 +532,7 @@ machine de développement.
   (version 4), ouvre une session Venus sur l'anneau, rend un triangle avec
   les nuanceurs d'Opale, le relit par une mémoire projetée et le compare à
   une référence calculée. `./check.sh --carte` le joue.
-- **Prouvé** sur l'hôte (Mesa 26.3.2, carte Intel intégrée, virglrenderer
+- **Prouvé** sur l'hôte (Mesa 26.3.2, carte intégrée, virglrenderer
   1.3.0) : 72 commandes Venus exécutées par le décodeur réel, deux modules
   SPIR-V d'Opale acceptés par un pilote réel, image de 256 × 256 identique
   au pixel à la référence.

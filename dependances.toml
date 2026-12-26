@@ -1,0 +1,27 @@
+# Dépendances git d'Opale : voir le README de Grès (section « Dépendances »).
+# Vérifié par `outils/dependances.sh` (check.sh et la CI) ; les crates du
+# registre, toutes d'essai ou d'outil, restent tenues par Cargo.lock.
+format = 1
+licence_depot = "MIT OR Apache-2.0"
+
+# Le pilote graphique et l'environnement des services : `silex/` seulement.
+# Basalte vient à la révision que ce Quartz épingle (outils/quartz.sh).
+[[dependance]]
+nom = "quartz"
+url = "https://github.com/silex-forge/quartz"
+sha = "c3c2fe28dcf19a1b1a9c4466cfd50e241cdd5e78"
+version = "0.40.0"
+licence = "MIT OR Apache-2.0"
+nature = "frere"
+chemins = ["quartz.rev"]
+
+# Registres XML d'où sort `opale-vk`, et un en-tête du harnais de référence
+# (hôte seulement). Voir tiers/venus/PROVENANCE.md.
+[[dependance]]
+nom = "venus-protocol"
+url = "https://gitlab.freedesktop.org/virgl/venus-protocol"
+sha = "c26b440a5fb6a861b7e38deeeb18aed786d3ae6b"
+version = "2026-12-04"
+licence = "MIT"
+nature = "copie"
+chemins = ["tiers/venus", "crates/opale-vk/tests/reference/harnais/vn_ring.h"]

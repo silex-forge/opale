@@ -3,7 +3,9 @@
 # L'essai de bout en bout (`./check.sh --carte`) demande virgl_test_server et
 # une carte avec un pilote Vulkan : il ne se joue pas ici, seulement sur la
 # machine de travail. La porte garde les essais purs, le contrôle que le
-# source engendré d'opale-vk et les modules SPIR-V commités sont à jour.
+# source engendré d'opale-vk et les modules SPIR-V commités sont à jour, et
+# construit les services de Silex contre Quartz et Basalte aux révisions
+# épinglées (quartz.rev, rapportées par outils/quartz.sh).
 name: CI
 
 # Pas de déclencheur sur les tags : un tag ne se pose que sur un SHA déjà
@@ -30,16 +32,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Sans argument, rustup installe la chaîne de rust-toolchain.toml
       # (1.96.0, rustfmt, clippy, cible x86_64-unknown-none).
       - name: Chaîne de rust-toolchain.toml
         run: rustup toolchain install
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: target
-          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/outils
+            target/debug
+            silex/target
+          key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'silex/Cargo.lock', 'quartz.rev', 'outils/dependances.sh') }}
       - name: ./check.sh
         env:
           CARGO_BUILD_JOBS: "4"

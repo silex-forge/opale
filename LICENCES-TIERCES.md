@@ -9,13 +9,16 @@ redistribué par ce dépôt.
 
 **Aucun de ces paquets n’entre dans ce qui tourne sur Silex.** Les crates
 `no_std` d’Opale (`opale-vk`, `opale-nuanceur`, `opale-scene`, `opale-rendu`,
-`opale-venus`, `opale-vulkan`) n’ont aucune dépendance hors du dépôt, ce que
+`opale-venus`, `opale-vulkan`, `opale-silex`) n’ont aucune dépendance hors du dépôt, ce que
 la porte vérifie. Tout ce qui suit ne sert qu’aux essais et aux outils de
 l’hôte : `naga` et ses dépendances (relecture des nuanceurs, dépendance
 d’essai), `libc` (banc `opale-banc`).
 
 Les sources copiées de venus-protocol (`tiers/venus/`, « Apache-2.0 OR MIT »)
-ont leur propre avis : `tiers/venus/PROVENANCE.md`.
+ont leur propre avis : `tiers/venus/PROVENANCE.md`, avec l’en-tête `vn_ring.h`
+du harnais de référence (MIT), qui en vient aussi et ne sert qu’à l’hôte.
+`silex/` se construit avec Quartz et Basalte (Silex, « MIT OR Apache-2.0 ») :
+`dependances.toml`.
 
 | Paquet | Version | Licence déclarée | Dépôt |
 |---|---|---|---|

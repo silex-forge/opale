@@ -13,46 +13,53 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.12.3** — Opale compose un bureau d'essai sur Silex, sous QEMU, et
-la carte le porte à l'écran sans le processeur (section « La première image sur
-Silex »). Avant cela, sept jalons sur l'hôte, puis les suites de trois relectures
-indépendantes (sections « Relecture de la 0.7.0 », « de la 0.7.1 » et
-« de la 0.7.2 ») : synchronisation et compatibilité des passes d'après la
-spécification, carte perdue après une commande sans réponse, échéance par
-opération entière, part réservée au système, bande de confiance, registre
-seule fabrique des identifiants de surface et de couche. Le dernier jalon
-porte sur la cadence : le
-planificateur fond les zones abîmées qui ne valent pas deux passes, ne tire
-rien de ce qu'un aplat opaque recouvre, et le banc mesure la durée d'une
-image sur la carte (section « Cadence »). Le précédent a apporté le premier
-effet : le **verre dépoli** (l'**ombre portée** l'a rejoint à la 0.11.0), un flou gaussien séparable de ce qu'une
-couche a derrière elle, avec sa référence logicielle en entiers ; sur la
-carte de la machine, transparences et flous compris, l'écran relu reste
-**identique au pixel** à la référence (tolérance 0, voir « Le banc »).
-Avant lui : la scène et le planificateur composant sur la carte à travers
-Venus (`opale-vulkan`) ; l'encodage Venus engendré
-depuis les registres XML ; l'assembleur SPIR-V maison et ses nuanceurs ;
-la scène, le planificateur derrière le trait `Carte` et la carte logicielle
-de référence ; le premier triangle ; les suites d'une relecture indépendante
-(section « Relecture de la 0.4.0 »). Ce dépôt n'est pas publié.
+**État : 0.12.4** — Opale compose un bureau d'essai sur Silex, sous QEMU, et la
+carte le porte à l'écran sans le processeur.
 
-La conception complète (état des lieux, protocole Venus, architecture,
-jalons O0 à O7, carte Intel) est dans le dépôt de l'assemblage :
-`.superpowers/scratch/opale/conception-opale.md`.
+## Ce qu'elle fait
 
-## Décisions provisoires
+- **Une scène de couches** : fenêtres, panneaux, pointeur ; seules les zones
+  qui ont changé sont recomposées, et rien n'est tiré sous un aplat opaque.
+- **Des effets** : transparence, ombre portée, verre dépoli.
+- **Une image exacte** : la carte et une composition de référence, calculée
+  en entiers, donnent les mêmes pixels, sans tolérance.
+- **Le système d'abord** : ses couches passent devant, une part de la mémoire
+  lui est réservée, et une application ne peut ni l'imiter dans la bande de
+  confiance ni l'en priver.
+- **Un service de Silex**, `opaled` : il rend dans la mémoire de la carte, le
+  pilote de Quartz en prend une copie et l'affiche. `opaled` n'a jamais
+  l'écran ; s'il meurt, le bureau garde le chemin 2D.
+- **Vulkan sans bibliothèque** : l'encodage Venus et les nuanceurs SPIR-V
+  sont produits par Opale, sans dépendance tierce.
 
-Les cinq questions ouvertes de la conception (§ 6) sont tranchées par leurs
-décisions par défaut. Ce sont des **décisions provisoires du coordinateur**,
-pas encore confirmées par l'utilisateur ; chacune est réversible.
+## Ses limites
 
-| N° | Question | Décision provisoire |
-|---|---|---|
-| Q1 | `opaled`, processus à part ou bibliothèque dans le bureau ? | processus à part |
-| Q2 | `naga` pour valider les modules SPIR-V ? | oui, en dépendance d'essai de l'hôte seulement, jamais liée à un binaire de Silex |
-| Q3 | `libc` pour recevoir des descripteurs de fichier sur une prise Unix ? | oui, dans l'outil vtest de l'hôte seulement, jamais dans ce qui tourne sur Silex |
-| Q4 | fichiers de `i915`/`xe` marqués MIT | lus, jamais copiés |
-| Q5 | cadence sous QEMU | 50 images par seconde |
+- **Rien n'a été essayé sur une carte réelle** depuis Silex : tout passe par
+  QEMU et la carte de l'hôte. Il n'y a pas de pilote de carte réelle.
+- **L'image livrée de Silex ne donne à aucun moteur de rendu l'accès à la
+  carte.** Opale ne tourne que dans les scénarios d'essai de Quartz.
+- **Un moteur qui triche peut écrire pendant la copie** : le pilote refuse de
+  montrer une image reprise, il ne peut pas empêcher de l'écrire. Un tel
+  moteur ne mêle que ses propres images.
+- **La fenêtre de mémoire du pilote s'use** : une plage confiée ne ressert
+  qu'à la relance du pilote, faute de pouvoir la retirer (le noyau ne le
+  permet pas encore). Épuisée, chaque séance est refusée et l'écran garde le
+  chemin 2D.
+- **Pas de cadence tenue** ni de synchronisation avec l'affichage, une seule
+  taille d'écran essayée, et la scène n'est pas encore celle de Jaspe.
+
+La suite de ce document est le détail, partie par partie ; les relectures
+indépendantes sont dans `docs/relectures.md`, l'histoire dans `CHANGELOG.md`.
+
+## Choix de conception
+
+| Question | Choix |
+|---|---|
+| `opaled`, processus à part ou bibliothèque dans le bureau ? | processus à part |
+| `naga` pour valider les modules SPIR-V ? | en dépendance d'essai de l'hôte seulement, jamais liée à un binaire de Silex |
+| `libc` pour recevoir des descripteurs de fichier sur une prise Unix ? | dans l'outil de l'hôte seulement |
+| fichiers des pilotes libres marqués MIT | lus, jamais copiés |
+| cadence visée sous QEMU | 50 images par seconde |
 
 ## Principes
 
@@ -713,7 +720,7 @@ commande hors de l'anneau. Trois essais :
   l'écran relu après chaque pas et comparé à la composition de référence.
 
 **Ce qui est prouvé** (le 2026-12-24, sur l'hôte de développement : Mesa
-26.3.2, carte Intel intégrée « Intel(R) Graphics (ARL) », pilote `i915`,
+26.3.2, carte graphique intégrée,
 virglrenderer 1.3.0, vtest version 4, protocole Venus 3) :
 
 - **depuis la 0.11.0, la campagne joue aussi des ombres** : 300 scènes,
@@ -789,8 +796,8 @@ la cause : le constat tient, et les demandes aussi.
 ### Cadence : la durée d'une image
 
 **Mesure au calme (0.12.0, 2026-12-25)** : charge moyenne 0,8 à 0,9 sur une
-minute, trois tours ; médianes des trois tours, carte « Intel(R) Graphics
-(ARL) », 1280 × 800, 200 images par régime :
+minute, trois tours ; médianes des trois tours, carte intégrée,
+1280 × 800, 200 images par régime :
 
 | Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile |
 |---|---|---|---|---|
@@ -816,7 +823,7 @@ opaque, une fenêtre translucide, une barre en verre dépoli, un pointeur)
 dans trois régimes de 200 images, chacune chronométrée de la modification
 de la scène jusqu'à la barrière levée par la carte. La même suite est jouée
 sur la carte logicielle : l'écran final de chaque régime est identique au
-pixel. Mesure du 2026-12-24, carte « Intel(R) Graphics (ARL) » :
+pixel. Mesure du 2026-12-24, carte intégrée :
 
 | Régime | Pixels recomposés | Commandes Venus | Médiane | 95e centile | Min. – max. |
 |---|---|---|---|---|---|
@@ -929,32 +936,6 @@ seul `unsafe` du dépôt est dans `outils/opale-banc/src/sys.rs`. Limite
 dite : un serveur qui rétrécirait un fichier déjà projeté tuerait l'outil
 (SIGBUS) ; sur Silex la mémoire partagée vient du noyau.
 
-## Relecture de la 0.4.0
-
-Une relecture indépendante de la 0.4.0 a rendu huit constats moyens et
-treize mineurs ; la 0.4.1 les traite, sauf M5 et la preuve sur carte de M1,
-traités à la 0.5.0. Où chacun est traité :
-
-| Constat | Suite |
-|---|---|
-| M1, carte de référence et carte réelle divergentes sur une couche translucide | le nuanceur arrondit son produit (`Floor`) ; prouvé sur la carte à la 0.5.0 : 300 scènes, tolérance 0 |
-| M2, couche du système | toujours devant, tirée sans mélange, noir opaque là où elle n'a rien ; `raise` ne la dépasse pas |
-| M3, image qui échoue | `Scene::frame` n'oublie rien, `Scene::done` après succès, `Carte::abandon` |
-| M4, commandes sans preuve | liste blanche réduite aux 63 commandes employées, un flux par commande, une réponse de référence par décodeur, essais qui ferment la liste |
-| M5, session dans le banc | traité à la 0.5.0 : `opale_venus::session` (zone de réponse, délais par horloge injectée, réveils, identifiants) ; le banc n'est plus que le porteur |
-| M6, propriétés et fuzzing | campagne par propriétés de l'anneau, campagne hostile des réponses |
-| M7, nœuds jamais émis | chaque sorte de nœud émise et relue, opérandes compris |
-| M8, bout en bout hors CI | dit ci-dessus |
-| m1 à m3, anneau | `FATAL` et panne mémoire définitifs, disposition rejugée |
-| m4 à m6, générateur | identifiant redit par l'hôte comparé, comptes bornés, longueurs par expression contrôlées |
-| m7, capset | registre, protocole, lignes de temps jugés |
-| m8, mémoire de carte | budget d'octets, côté maximal de la conception |
-| m9, téléversement entier | `Carte::update` par zone |
-| m10, noms d'essais | la référence du triangle lit les sommets du nuanceur (`TRIANGLE`) ; `link` |
-| m11, essai d'identité | écrans plus grands, surfaces non prémultipliées, zones partielles, couches du système |
-| m12, vecteurs non régénérables | harnais et script dans le dépôt |
-| m13, `Mapping::read` | lectures et écritures volatiles |
-
 ## Sous la couche de validation
 
 `vulkaninfo` ne connaît aucune couche `VK_LAYER_KHRONOS_validation` sur la
@@ -991,76 +972,6 @@ lesquelles des règles ; la validation de synchronisation
 (`VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION`) n'était pas
 activée : l'ordre lecture par nuanceur → écriture de cible reste jugé par
 la seule image rendue.
-
-## Relecture de la 0.7.1
-
-Une seconde relecture indépendante (`e3e60e7`) a rendu quatre constats
-moyens et sept mineurs, aucun grave ; la 0.7.2 les traite tous.
-
-| Constat | Suite |
-|---|---|
-| N1, régression de M1 : passe d'effacement incompatible avec les tampons d'image | la dépendance `EXTERNAL → 0` est déclarée sur **les deux** passes (« Render Pass Compatibility » : les dépendances ne sont pas exceptées) ; l'hôte docile juge la compatibilité à `vkCmdBeginRenderPass` et à `vkCmdBindPipeline` ; confirmé par la couche de validation (erreur 00904 en 0.7.1, absente en 0.7.2) |
-| N2, dégât dans une zone déjà abîmée perdu entre `frame` et `done` | tout dégât non vide compte, avant le test d'inclusion ; les deux cas du relecteur en essai (zone incluse ; bande de confiance et invite) |
-| N3, `VK_ERROR_DEVICE_LOST` traité en refus | perd la carte, `lost()` vrai, plus aucune commande |
-| N4, couches sans propriétaire, registre hors du chemin réel | `LayerId` et `SurfaceId` sans constructeur public hors système : un identifiant d'application ne sort que d'un registre ; couches traduites, bornées, rendues au départ ; `ForeignLayer` |
-| M3 (reste), 2 s pour la barrière seule | échéance par opération entière, lue après chaque échange ; ouverture et fermeture comprises ; contrat de délai écrit au trait `Transport` ; pire cas dit |
-| 1, réserve d'octets nulle par défaut | un huitième de ce que l'ouverture laisse, d'office, sur les deux cartes |
-| 2, aucun délai demandé au porteur | écrit au trait ; banc à 5 s par commande |
-| 3, remplacement qui échoue après la sonde | l'ancienne surface n'est retirée qu'une fois la nouvelle en place ; essai à chaque rang de refus |
-| 4, flous : premier servi, verres cachés comptés | 2 par client, 8 en tout ; un verre sous un aplat opaque ne compte pas |
-| 5, `Registre::system` sature | `Exhausted` ; surfaces et couches |
-| 6, commentaires décollés | recollés (échéance, `texture`/`room`, hôte docile) |
-| 7, l'hôte docile ne juge pas la compatibilité | il la juge ; l'ordre lecture → écriture reste hors de son jugement, c'est écrit |
-
-## Relecture de la 0.7.2
-
-La relecture de `e3e60e7..e0e009f` a fermé N1 à N4 et M3, et rendu un
-constat moyen introduit par la 0.7.2 et quatre mineurs ; la 0.7.3 les
-traite.
-
-| Constat | Suite |
-|---|---|
-| R1, poser une couche donne le flou à un autre verre sans l'abîmer | `push` relève les verres floutés avant de placer la couche, puis refait ceux qui changent ; les autres chemins (retrait, changement, passage devant, bande de confiance) le faisaient déjà, revus un à un |
-| 1, l'échéance d'image compte le temps de l'appelant | seul le temps passé à attendre l'hôte est compté |
-| 2, part de flou par `ClientId` | limite écrite ici et dans OJ-9 : au service de borner les identités par application |
-| 3, « seule fabrique » dit trop fort | texte corrigé ; `Registre` n'est plus clonable |
-| 4, deux trous d'essai | fermeture avec une image ouverte essayée ; `ForeignLayer` jugé à la pose seulement, la branche inatteignable retirée |
-
-## Relecture de la 0.7.0
-
-Une relecture indépendante de `c2db00d..252b343` a rendu huit constats
-moyens et dix mineurs, aucun grave ; la 0.7.1 les traite tous.
-
-| Constat | Suite |
-|---|---|
-| M1, aucune dépendance entre passes qui gardent la même image | `VkSubpassDependency` `EXTERNAL → 0` sur la passe `LOAD`, références de la spécification ci-dessus ; l'hôte docile refuse une passe sans elle (9 essais vus rouges) |
-| M2, délai dépassé et état cru | carte perdue : plus aucune commande, jamais ; pannes « sans réponse » armées à chaque rang, exécutées ou non |
-| M3, attente de barrière non bornée | échéance à l'horloge du transport (2 s) et pauses comptées ; essais à horloge qui avance, lente, figée |
-| M4, hôte hostile arrêté à la première réponse | pannes armées sur l'hôte docile à chaque appel de l'ouverture et de la vie d'une carte |
-| M5, `forget` détruit une texture en usage | image mise de côté, rendue après le travail ; l'hôte docile refuse la destruction d'une image en usage |
-| M6, système privé de ses couches ou de ses pixels | 8 couches, 8 surfaces et une réserve d'octets hors d'atteinte des applications |
-| M7, flous non bornés | 8 verres floutés par image, les suivants tirés sans flou |
-| M8, imitation, propriété des surfaces | surfaces du système à part, registre par client, bande de confiance ; limites dites |
-| 1, relais oublié au dernier contrôle | compté ; essai du tampon annoncé plus grand |
-| 2, relecture sans barrières | barrières ajoutées, puis mesure refaite : le constat des relectures fausses demeure sans purge des caches (voir « Le banc ») |
-| 3, `vkEndCommandBuffer` refusé | clôt l'enregistrement |
-| 4, ouverture qui échoue | dit dans la documentation de `new` et ici |
-| 5, remplacement refusé après destruction | la nouvelle image est sondée avant de retirer l'ancienne |
-| 6, `Scene::done` efface tout | ne vide que si rien n'a été abîmé depuis `frame` |
-| 7, phrases fausses | zones en croix, six pipelines, 16 384, documentation du flou à sa place |
-| 8, contrat de `Shared` | ordre écrit : octets avant `tail`, `tail` avant la lecture de `status`, cohérence séquentielle |
-| 9, écran 3840 × 2400 | arithmétique du budget et limites du téléversement dites ci-dessus |
-| 10, essai creux | retiré ; la cause gardée est jugée face à l'hôte docile |
-| ancien M8, bout en bout hors CI | pas de mode sans carte ; dit, avec la raison |
-
-Ce que la relecture n'avait pas lu, lu depuis (générateur, source engendré,
-corps du banc) : quatre défauts trouvés et corrigés — le triangle du banc
-attendait sa barrière par un compte d'essais et relisait sans barrière vers
-l'hôte ; deux soustractions du banc sur des mots écrits par l'hôte pouvaient
-déborder ; `composition 0` disait « réussi » sans un pixel comparé ; et une
-réponse qui annonce N entrées sans en porter aucune était admise même pour
-qui les attendait (refusée désormais, comme un tableau de poignées plus
-court que demandé).
 
 ## La première image sur Silex
 
@@ -1147,12 +1058,12 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
 ### Construire et jouer
 
 ```
-silex/lier.sh <arbre de Quartz>      # celui qui a rapporté Basalte
+outils/quartz.sh                     # Quartz et Basalte, aux révisions épinglées
 silex/construire.sh                  # opaled, opale-presente (cible nue)
 cargo run --release -p opale-banc -- premiere   # la référence, sur l'hôte
 ```
 
-Dans l'arbre de Quartz (branche de l'accélération) :
+Dans un arbre de Quartz (`silex/lier.sh <arbre>` construit Opale contre lui) :
 
 ```
 QUARTZ_OPALE=<opale>/silex/target/x86_64-unknown-none/release scripts/services.sh opale
@@ -1209,8 +1120,8 @@ dépendances (rien de tiers dans le
 produit, pas de `build.rs`), en-têtes (`no_std`, `forbid(unsafe_code)`),
 clippy `-D warnings`, construction pour `x86_64-unknown-none`, essais,
 documentation ; pour `silex/` : `unsafe` cantonné, format, et clippy et
-construction si le lien vers Quartz est posé (la CI ne l'a pas : elle le
-dit et passe). Sur une machine partagée, lancer dans un cgroup à mémoire
+construction contre Quartz et Basalte aux révisions épinglées (`quartz.rev`,
+`dependances.toml`, rapportées par `outils/quartz.sh`, jamais commitées). Sur une machine partagée, lancer dans un cgroup à mémoire
 plafonnée.
 
 Écart avec Grès : la porte commune de Grès (`outils/porte.py`) n'admet pas
@@ -1219,5 +1130,5 @@ attendant que la porte commune sache l'exprimer.
 
 ## Licence
 
-« MIT OR Apache-2.0 » (`LICENSE-MIT`, `LICENSE-APACHE`). Les registres XML de
-`tiers/venus/` gardent leurs avis (Khronos, Google ; « Apache-2.0 OR MIT »).
+« MIT OR Apache-2.0 » (`LICENSE-MIT`, `LICENSE-APACHE`). Ce qui vient de
+venus-protocol (`tiers/venus/`, un en-tête du harnais de référence) garde ses avis (Khronos, Google ; « Apache-2.0 OR MIT »).
