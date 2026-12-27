@@ -7,7 +7,7 @@ use opale_silex::coffre::{Accueil, Chevalet, Coffre, Suite, Travail, Veille, ref
 use opale_silex::confiee::Budget;
 use opale_silex::garde::{Garde, Raison, Tour};
 use opale_silex::image::{
-    self, MOTIF_MEMOIRE, RESTE_PROJECTION, STATUS_BUSY, STATUS_DEVICE, STATUS_OK, STATUS_PENDING,
+    self, MOTIF_MEMOIRE, RESTE_PROJECTION, STATUS_BUSY, STATUS_DEVICE, STATUS_PENDING,
 };
 use opale_silex::porteur::Porteur;
 use opale_vulkan::CarteVulkan;
@@ -30,6 +30,11 @@ type Carte<'a, 'b> = CarteVulkan<&'a mut Porteur<&'b mut Gpu>>;
 #[used]
 static TEST_BUILD: [u8; 39] = *b"QUARTZ-TEST-BUILD: opaled essai-bureau\n";
 
+/// La même, pour `silex/essais/partage.py`.
+#[cfg(feature = "essai-mort")]
+#[used]
+static TEST_BUILD: [u8; 36] = *b"OPALE-TEST-BUILD: opaled essai-mort\n";
+
 /// La deuxième séance fermée est celle dont le service meurt.
 #[cfg(feature = "essai-bureau")]
 fn die_on_second() {
@@ -46,7 +51,7 @@ fn die_on_second() {
 /// croire le client.
 #[cfg(feature = "essai-bureau")]
 fn given(suite: &Suite) {
-    if let Suite::Issue([STATUS_OK, name, ..]) = suite
+    if let Suite::Issue([image::STATUS_OK, name, ..]) = suite
         && *name != 0
     {
         Line::new()
@@ -275,6 +280,16 @@ fn serve(atelier: &mut Atelier<'_, '_>, coffre: &mut Coffre<Partage>, asked: &De
         let work = match coffre.accueillir(call.label, call.words, joined) {
             Accueil::Repondre(words) => {
                 answer(words);
+                #[cfg(feature = "essai-mort")]
+                if call.words[0] == u64::MAX {
+                    let _ = quartz_rt::pause(50_000_000);
+                    say(b"opaled: dies while its client paints\n");
+                    basalte_sys::process_exit(1);
+                }
+                continue;
+            }
+            Accueil::Joindre(words, resource) => {
+                atelier.pilote().give(words, resource);
                 continue;
             }
             Accueil::Prendre(work) => work,
@@ -299,7 +314,20 @@ fn serve(atelier: &mut Atelier<'_, '_>, coffre: &mut Coffre<Partage>, asked: &De
                 answer(PENDING);
                 #[cfg(feature = "essai-bureau")]
                 die_on_second();
-                return Fin::with([STATUS_OK, 0, 0, 0]);
+                // Effacé d'abord ; le contexte est détruit ensuite, quoi qu'il en
+                // soit.
+                let suite = coffre.clore(atelier);
+                if let Suite::Finie(reste) = suite {
+                    Line::new()
+                        .text(b"opaled: session closed, not all erased, reason ")
+                        .decimal(reste)
+                        .text(b"\n")
+                        .say();
+                }
+                return Fin {
+                    condamne: suite == Suite::Finie(RESTE_PROJECTION),
+                    ..Fin::with(suite.mots())
+                };
             }
             Travail::Image(resource) => {
                 answer(PENDING);

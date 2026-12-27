@@ -11,7 +11,7 @@
     clippy::cast_possible_truncation
 )]
 
-use opale_silex::porteur::{Ouverture, PAGE, Pilote, Port, Porteur, Reglages, SUBMIT_MAX};
+use opale_silex::porteur::{Ouverture, PAGE, Pilote, Port, Porteur, Pret, Reglages, SUBMIT_MAX};
 use opale_venus::ring::{Layout, STATUS_FATAL, Shared};
 use opale_venus::session::{Carrier, SessionError};
 use opale_vulkan::{Transport, TransportError};
@@ -80,6 +80,12 @@ struct Banc {
     clock: u64,
     /// Mémoires offertes à l'écran, sans projection : identifiant, octets.
     exported: Vec<(u64, u64)>,
+    /// Mémoires confiées, tant qu'elles ne sont pas reprises : identifiant,
+    /// octets ; et la ressource que chacune reçoit, si le pilote accepte.
+    lent: Vec<(u64, u64)>,
+    lend_as: Option<u32>,
+    /// Aucune réponse à un prêt.
+    mute: bool,
     /// Création refusée à partir de ce rang.
     refuse_from: Option<usize>,
     /// Octets qui manquent à chaque mémoire rendue.
@@ -167,6 +173,22 @@ impl Pilote for Banc {
             Some(list) => list.get(self.blobs.len()).copied(),
             None => Some(0x900),
         }
+    }
+
+    fn lend(&mut self, bytes: u64, blob: u64) -> Pret {
+        if self.mute {
+            return Pret::Muet;
+        }
+        let Some(resource) = self.lend_as else {
+            return Pret::Refuse;
+        };
+        self.lent.push((blob, bytes));
+        Pret::Fait(resource)
+    }
+
+    fn recall(&mut self, resource: u32) -> Option<()> {
+        (self.lend_as == Some(resource)).then(|| self.lent.pop())?;
+        Some(())
     }
 
     fn submit(&mut self, command: &[u8]) -> Option<()> {
@@ -452,4 +474,26 @@ fn a_borrowed_driver_survives_its_carrier() {
     }
     // Le pilote est toujours là, avec ce que la session y a créé.
     assert_eq!(banc.blobs.len(), 2);
+}
+
+/// Une mémoire confiée : des pages entières, par un pilote emprunté comme par
+/// un autre ; un refus du pilote est un refus propre.
+#[test]
+fn a_lent_memory_is_numbered_by_the_driver_and_taken_back() {
+    let mut banc = Banc::default();
+    let mut porteur = Porteur::open(&mut banc, reglages()).unwrap();
+    assert_eq!(porteur.lend(7, 5000), Err(TransportError::Refused));
+    assert_eq!(porteur.recall(9), Err(TransportError::Refused));
+    porteur.pilote().lend_as = Some(9);
+    assert_eq!(porteur.lend(0, 5000), Err(TransportError::Memory));
+    assert_eq!(porteur.lend(7, 5000), Ok(9));
+    assert_eq!(porteur.pilote().lent, [(7, 8192)]);
+    assert_eq!(porteur.recall(8), Err(TransportError::Refused));
+    assert_eq!(porteur.recall(9), Ok(()));
+    assert!(porteur.pilote().lent.is_empty());
+    porteur.pilote().lend_as = Some(0);
+    assert_eq!(porteur.lend(7, 5000), Err(TransportError::Memory));
+    // Sans réponse, il en existe peut-être un : ce n'est pas un refus.
+    porteur.pilote().mute = true;
+    assert_eq!(porteur.lend(7, 5000), Err(TransportError::Timeout));
 }

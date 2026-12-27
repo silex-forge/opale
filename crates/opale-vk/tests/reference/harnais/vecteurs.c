@@ -163,6 +163,8 @@ int main(void)
             .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageOffset = { 0, 0, 0 }, .imageExtent = { 256, 256, 1 } };
         vn_encode_vkCmdCopyImageToBuffer(&enc, 0, buffer, H(VkImage, 10), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, H(VkBuffer, 21), 1, &region);
         dump("vkCmdCopyImageToBuffer");
+        vn_encode_vkCmdFillBuffer(&enc, 0, buffer, H(VkBuffer, 21), 4096, 8192, 0xA1B2C3D4);
+        dump("vkCmdFillBuffer");
         const VkImageMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = 0,
             .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,

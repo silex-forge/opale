@@ -43,6 +43,15 @@ pub trait Pilote {
     /// l'écran, **sans le projeter** : personne n'écrit ses pixels d'ici.
     /// Rend sa ressource.
     fn export(&mut self, bytes: u64, blob: u64) -> Option<u32>;
+    /// Crée chez l'hôte un blob de la mémoire Vulkan `blob`, dont la poignée
+    /// pourra être confiée à notre client, sans le projeter ici.
+    fn lend(&mut self, _bytes: u64, _blob: u64) -> Pret {
+        Pret::Refuse
+    }
+    /// Détruit un blob confié. Fait, plus personne ne le voit.
+    fn recall(&mut self, _resource: u32) -> Option<()> {
+        None
+    }
     /// Relaie une commande au contexte de rendu, hors de l'anneau :
     /// [`SUBMIT_MAX`] octets au plus, par mots entiers. Le pilote ne dit
     /// l'issue qu'une fois la commande **exécutée** par l'hôte, et ferme la
@@ -55,6 +64,18 @@ pub trait Pilote {
     fn pause(&mut self, micros: u32);
 }
 
+/// Ce que devient un blob demandé pour être prêté.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pret {
+    /// Créé, sous cette ressource.
+    Fait(u32),
+    /// Le pilote n'en a pas créé : rien à reprendre.
+    Refuse,
+    /// Sans réponse, ou une réponse qui n'en est pas une : il en a peut-être
+    /// créé un. La carte est à tenir pour perdue.
+    Muet,
+}
+
 /// Un pilote emprunté est un pilote : le service garde le sien d'une
 /// session à l'autre, et d'une ouverture refusée à la suivante.
 impl<P: Pilote> Pilote for &mut P {
@@ -64,6 +85,12 @@ impl<P: Pilote> Pilote for &mut P {
     }
     fn export(&mut self, bytes: u64, blob: u64) -> Option<u32> {
         (**self).export(bytes, blob)
+    }
+    fn lend(&mut self, bytes: u64, blob: u64) -> Pret {
+        (**self).lend(bytes, blob)
+    }
+    fn recall(&mut self, resource: u32) -> Option<()> {
+        (**self).recall(resource)
     }
     fn submit(&mut self, command: &[u8]) -> Option<()> {
         (**self).submit(command)
@@ -281,6 +308,23 @@ impl<P: Pilote> Transport for Porteur<P> {
         resource
             .filter(|resource| *resource != 0)
             .ok_or(TransportError::Memory)
+    }
+
+    fn lend(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        let bytes = whole(memory, size)?;
+        match self.port.pilote.lend(bytes, memory) {
+            Pret::Fait(0) => Err(TransportError::Memory),
+            Pret::Fait(resource) => Ok(resource),
+            Pret::Refuse => Err(TransportError::Refused),
+            Pret::Muet => Err(TransportError::Timeout),
+        }
+    }
+
+    fn recall(&mut self, resource: u32) -> Result<(), TransportError> {
+        self.port
+            .pilote
+            .recall(resource)
+            .ok_or(TransportError::Refused)
     }
 
     fn scrub(&mut self) -> Result<(), TransportError> {

@@ -18,8 +18,12 @@ extern crate alloc;
 
 #[cfg(feature = "essai-bureau")]
 mod bureau;
+#[cfg(feature = "essai-mort")]
+mod hostile;
 #[cfg(feature = "essai-mesure")]
 mod mesure;
+#[cfg(feature = "essai-mesure")]
+mod partage;
 
 use basalte_sys::heap::{ProcessHeap, heap_words};
 use basalte_sys::{

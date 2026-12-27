@@ -31,8 +31,12 @@ essai-reprise = ["essai-bureau"]
 # Pour `silex/essais/mesure.py` : il mesure ce que coûtent un appel, une copie
 # et une image, sans dessiner de bureau. Jamais livré.
 essai-mesure = []
+# Pour `silex/essais/partage.py` : il partage une surface, demande ce qui ne se
+# fait pas, puis peint sans relâche pendant qu'`opaled` meurt. Jamais livré.
+essai-mort = ["essai-mesure"]
 
 [dependencies]
+opale-memoire = { path = "../memoire" }
 opale-scene = { path = "../../crates/opale-scene" }
 opale-rendu = { path = "../../crates/opale-rendu" }
 opale-silex = { path = "../../crates/opale-silex" }

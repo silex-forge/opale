@@ -109,11 +109,11 @@ cargo test --workspace --locked
 step "documentation (avertissements refusés)"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
-step "silex/ : unsafe seulement dans opale-memoire, partage.rs et aux points d'entrée"
+step "silex/ : unsafe seulement dans opale-memoire, les deux partage.rs et aux points d'entrée"
 if grep -rnw --include='*.rs' 'unsafe' silex/opaled/src silex/presente/src \
-    | grep -v '^silex/opaled/src/partage.rs:' \
+    | grep -v '^silex/opaled/src/partage.rs:\|^silex/presente/src/partage.rs:' \
     | grep -v 'unsafe_code\|unsafe(no_mangle)\|(unsafe { Buffer::new(word) })'; then
-    fail "unsafe dans silex/ hors d'opale-memoire, de partage.rs et des points d'entrée"
+    fail "unsafe dans silex/ hors d'opale-memoire, des deux partage.rs et des points d'entrée"
 fi
 (cd silex && cargo fmt --all -- --check) || fail "silex/ : format"
 

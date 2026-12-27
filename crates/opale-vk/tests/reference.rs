@@ -67,7 +67,7 @@ fn every_whitelisted_command_has_a_reference_stream() {
         .filter_map(|l| l.split(' ').next())
         .collect();
     let commands: Vec<&str> = names.iter().filter_map(|n| n.split('.').next()).collect();
-    assert_eq!(whitelist().len(), 63);
+    assert_eq!(whitelist().len(), 64);
     for command in whitelist() {
         assert!(
             commands.contains(&command),
@@ -499,6 +499,10 @@ fn recording_and_submission() {
             1,
             &regions,
         )
+    });
+
+    check("vkCmdFillBuffer", |e| {
+        vk_cmd_fill_buffer(e, 0, BUFFER, VkBuffer(21), 4096, 8192, 0xA1B2_C3D4)
     });
 
     let barriers = [VkImageMemoryBarrier {

@@ -5,7 +5,7 @@
 
 use opale_silex::image::{
     LABEL, MAX_SIDE, OP_CLOSE, OP_DRAW, OP_FRAME, OP_KEEP, OP_OPEN, OP_RESULT, STATUS_BAD_REQUEST,
-    Seance, bytes, frame, remise, result, seance,
+    STATUS_OK, Seance, bytes, frame, pair, partagee, remise, result, seance,
 };
 use opale_silex::remises::Issue;
 
@@ -125,4 +125,33 @@ fn a_session_is_asked_exactly() {
 fn an_image_is_named_by_its_output_and_its_generation() {
     assert_eq!(remise(0x101, 7), 0x7_0000_0101);
     assert_eq!(remise(u32::MAX, u32::MAX), u64::MAX);
+}
+
+/// Un client ne projette que ce que demande sa surface : une issue qui en dit
+/// plus, moins ou autre chose est refusée.
+#[test]
+fn a_client_takes_no_more_than_its_surface_needs() {
+    let good = [STATUS_OK, 2 * 4_096_000, pair(5120, 2), 4_096_000];
+    // 1270 pixels : 5080 octets, une ligne à un multiple de 64.
+    let size = (1270, 800);
+    let place = partagee(good, size);
+    assert_eq!(place.map(|p| (p.stride, p.step)), Some((5120, 4_096_000)));
+    for (at, word) in [
+        (0, 1),
+        (1, 1 << 30),
+        (1, 4_096_000),
+        (2, pair(5120, 3)),
+        (2, pair(5120, 1)),
+        (2, pair(5184, 2)),
+        (2, pair(5080, 2)),
+        (3, 0),
+        (3, 4096),
+        (3, u64::MAX),
+    ] {
+        let mut lie = good;
+        lie[at] = word;
+        assert_eq!(partagee(lie, size), None, "{lie:?}");
+    }
+    assert_eq!(partagee(good, (1280, 720)), None);
+    assert_eq!(partagee([STATUS_OK, 0, pair(0, 2), 0], (0, 0)), None);
 }

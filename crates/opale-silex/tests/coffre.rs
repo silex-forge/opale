@@ -22,10 +22,10 @@ use opale_silex::coffre::{Accueil, COPIE_NS, Coffre, Mots, Suite, Travail, derni
 use opale_silex::confiee::{BAND_PIXELS, Budget};
 use opale_silex::image::{
     LABEL, MOTIF_BUDGET, MOTIF_FORME, MOTIF_GENERATION, MOTIF_MEMOIRE, MOTIF_MONTREE, MOTIF_NUMERO,
-    MOTIF_TAILLE, MOTIF_TRANSFERT, OP_CLOSE, OP_DRAW, OP_FORGET, OP_FRAME, OP_KEEP, OP_OPEN,
-    OP_RESULT, OP_SCENE, OP_SURFACE, OP_TRANSFER, OP_UPDATE, OP_WIPE, RESTE_CARTE, RESTE_DELAI,
-    RESTE_GENERATION, RESTE_PROJECTION, RESTE_SORTIE, STATUS_BAD_REQUEST, STATUS_BUSY,
-    STATUS_DEVICE, STATUS_OK, faute, zone,
+    MOTIF_PARTAGE, MOTIF_TAILLE, MOTIF_TRANSFERT, OP_CLOSE, OP_DAMAGE, OP_DRAW, OP_FORGET,
+    OP_FRAME, OP_KEEP, OP_OPEN, OP_RESULT, OP_SCENE, OP_SHARE, OP_SURFACE, OP_TRANSFER, OP_UNSHARE,
+    OP_UPDATE, OP_WIPE, RESTE_CARTE, RESTE_DELAI, RESTE_GENERATION, RESTE_PROJECTION, RESTE_SORTIE,
+    STATUS_BAD_REQUEST, STATUS_BUSY, STATUS_DEVICE, STATUS_OK, faute, zone,
 };
 use opale_silex::projection::{Plages, Projection};
 
@@ -75,7 +75,7 @@ impl Seance {
     fn ask(&mut self, words: Mots) -> Suite {
         let handles = u8::from(words[0] == OP_TRANSFER && words[1] != 0);
         let suite = match self.accueil(words, handles) {
-            Accueil::Repondre(words) => return Suite::Issue(words),
+            Accueil::Repondre(words) | Accueil::Joindre(words, _) => return Suite::Issue(words),
             Accueil::Prendre(Travail::Scene(asks)) => {
                 let (noyau, plages, lent) = (&self.noyau, &self.plages, &self.lent);
                 let lend = |_| Pret::new(noyau, plages, lent);
@@ -193,6 +193,31 @@ fn a_wipe_that_leaves_something_says_so_and_does_the_rest() {
     seance.table.sound = false;
     assert_eq!(wipe(&mut seance), Suite::Finie(RESTE_CARTE));
     assert_eq!((seance.mapped(), seance.table.held.len()), (0, 0));
+}
+
+/// Fermer efface comme « tout oublier », et ne se dit fait que si c'est vrai.
+#[test]
+fn a_close_erases_before_the_context_goes() {
+    let mut seance = Seance::shown();
+    assert_eq!(
+        seance.coffre.clore(&mut seance.table),
+        Suite::Issue([STATUS_OK, 0, 0, 0])
+    );
+    assert_eq!((seance.mapped(), seance.noyau.handles.get()), (0, 0));
+    assert!(seance.table.held.is_empty(), "le pilote n'a plus d'image");
+    assert_eq!(seance.table.carte.used(), EMPTY);
+    assert!(seance.table.carte.pixels().iter().all(|p| *p << 8 == 0));
+    for reste in [RESTE_PROJECTION, RESTE_SORTIE, RESTE_CARTE] {
+        let mut seance = Seance::shown();
+        match reste {
+            RESTE_PROJECTION => seance.noyau.retire.set(Some(3)),
+            RESTE_SORTIE => seance.table.keeps = true,
+            _ => seance.table.sound = false,
+        }
+        let ended = seance.coffre.clore(&mut seance.table);
+        assert_eq!(ended, Suite::Finie(reste));
+        assert_eq!(seance.table.carte.used(), EMPTY, "la carte est effacée");
+    }
 }
 
 /// Une projection refusée en route, et dont le début ne se retire pas : le
@@ -359,7 +384,7 @@ fn a_refusal_known_at_once_keeps_the_outcome() {
         ([OP_DRAW, 9, 0, 0], MOTIF_GENERATION),
         ([OP_WIPE, 1, 0, 0], MOTIF_FORME),
         ([OP_FRAME, pair(8, 8), 0, 0], MOTIF_FORME),
-        ([OP_WIPE + 1, 0, 0, 0], 0),
+        ([OP_UNSHARE + 1, 0, 0, 0], 0),
     ];
     for (words, motif) in cases {
         assert_eq!(seance.accueil(words, 0), refus(motif), "{words:?}");
@@ -517,6 +542,11 @@ fn a_session_out_of_generations_ends_wiped() {
         seance.ask([OP_DRAW, 0, 0, 0]),
         Suite::Finie(RESTE_GENERATION)
     );
+    // Fermer, lui, n'a plus d'image à numéroter : tout est effacé, c'est fait.
+    let mut seance = last(u32::MAX);
+    let closed = seance.coffre.clore(&mut seance.table);
+    assert_eq!(closed, Suite::Issue([STATUS_OK, 0, 0, 0]));
+    assert_eq!(seance.mapped(), 0);
     let mut seance = last(u32::MAX);
     assert_eq!(
         seance.ask([OP_WIPE, 0, 0, 0]),
@@ -540,9 +570,9 @@ fn a_forget_the_card_refuses_ends_the_session() {
 /// forme ; à toute autre, le motif 0 dit qu'il n'y en a pas.
 #[test]
 fn without_a_session_only_its_own_requests_have_a_shape() {
-    for op in 0..=OP_WIPE + 1 {
+    for op in 0..=OP_UNSHARE + 1 {
         let words = [op, 0, 0, 0];
-        let known = (OP_FRAME..=OP_WIPE).contains(&op);
+        let known = (OP_FRAME..=OP_UNSHARE).contains(&op);
         let alone = [OP_FRAME, OP_RESULT, OP_OPEN].contains(&op);
         assert_eq!(faute(LABEL, words, true), u64::from(known) * MOTIF_FORME);
         assert_eq!(faute(LABEL, words, false), u64::from(alone) * MOTIF_FORME);
@@ -603,4 +633,78 @@ fn opening_and_closing_are_handed_over() {
     seance.heure.stopped = true;
     assert_eq!(seance.ask([OP_DRAW, 0, 0, 0]), Suite::Finie(RESTE_CARTE));
     let _ = seance.table.carte.size();
+}
+
+const RESULT: Mots = [OP_RESULT, 0, 0, 0];
+
+/// La poignée part avec la première lecture de l'issue, et elle seule ; une
+/// autre demande prise entre-temps la perd.
+#[test]
+fn the_handle_of_a_share_is_joined_once() {
+    let mut seance = Seance::new();
+    seance.ok([OP_SURFACE, pair(7, 3), pair(8, 8), 0]);
+    let suite = seance.ask([OP_SHARE, 7, 0, 0]);
+    let words = [STATUS_OK, 8192, pair(64, 2), 4096];
+    assert_eq!(suite, Suite::Issue(words));
+    let Accueil::Joindre(said, resource) = seance.accueil(RESULT, 0) else {
+        panic!("rien de joint");
+    };
+    assert_eq!(said, words);
+    assert!(seance.table.carte.lent(resource).is_some());
+    assert_eq!(seance.accueil(RESULT, 0), Accueil::Repondre(words));
+
+    for next in [
+        [OP_SURFACE, pair(8, 3), pair(8, 8), 0],
+        [OP_DRAW, 0, 0, 0],
+        [OP_UNSHARE, 7, 0, 0],
+        [OP_WIPE, 0, 0, 0],
+    ] {
+        let mut seance = Seance::new();
+        seance.ok([OP_SURFACE, pair(7, 3), pair(8, 8), 0]);
+        seance.ok([OP_SHARE, 7, 0, 0]);
+        seance.ask(next);
+        let after = seance.accueil(RESULT, 0);
+        assert!(matches!(after, Accueil::Repondre(_)), "{next:?}");
+    }
+}
+
+/// Une zone repeinte se dit sans issue : celle d'avant se relit.
+#[test]
+fn a_painted_zone_is_answered_at_once_and_shown_by_the_next_image() {
+    let mut seance = Seance::shown();
+    seance.ok([OP_SURFACE, pair(9, 3), pair(8, 8), 0]);
+    seance.ok([OP_SHARE, 9, 0, 0]);
+    let Accueil::Joindre(issue, resource) = seance.accueil(RESULT, 0) else {
+        panic!("rien de joint");
+    };
+    seance.write(4096, &[1, 3, 4, 4, 8, 8, 1, 9, 255, 0]);
+    seance.ok([OP_SCENE, pair(1, 0), BACK, 4096]);
+    seance.table.carte.lent(resource).unwrap().fill(0xFF12_3456);
+    let before = seance.accueil(RESULT, 0);
+    let said = seance.accueil([OP_DAMAGE, pair(9, 1), whole(8, 8), 0], 0);
+    assert_eq!(said, Accueil::Repondre([STATUS_OK, 0, 0, 0]));
+    assert_eq!(seance.accueil(RESULT, 0), before);
+    assert_eq!(
+        seance.accueil([OP_DAMAGE, pair(7, 0), whole(8, 8), 0], 0),
+        refus(MOTIF_PARTAGE)
+    );
+    assert_ne!(seance.ok([OP_DRAW, 0, 0, 0]), 0);
+    assert!(seance.table.carte.pixels().contains(&0xFF12_3456));
+    // Et « tout oublier » la reprend.
+    seance.ok([OP_WIPE, 0, 0, 0]);
+    assert!(seance.table.carte.lent(resource).is_none());
+    assert_eq!(seance.table.carte.used(), EMPTY);
+    let _ = issue;
+}
+
+/// L'issue du rendu des tampons dit les octets qui restent, comme l'oubli.
+#[test]
+fn giving_buffers_back_says_the_bytes_left() {
+    let mut seance = Seance::new();
+    seance.ok([OP_SURFACE, pair(7, 3), pair(8, 8), 0]);
+    let left = seance.ok([OP_FORGET, 7, 0, 0]);
+    seance.ok([OP_SURFACE, pair(7, 3), pair(8, 8), 0]);
+    seance.ok([OP_SHARE, 7, 0, 0]);
+    let given = seance.ok([OP_UNSHARE, 7, 0, 0]);
+    assert_eq!(given, left - 8 * 8 * 4);
 }

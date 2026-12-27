@@ -193,6 +193,89 @@ pub enum CarteError {
     Lost,
 }
 
+/// Tampons d'une surface partagée : le client peint l'un pendant que la carte
+/// lit l'autre.
+pub const TAMPONS: u32 = 2;
+/// Une ligne d'un tampon partagé commence à un multiple de ces octets : une
+/// ligne de cache du processeur qui y peint.
+pub const PAS_PARTAGE: u32 = 64;
+/// Un tampon partagé commence à un multiple de ces octets : une page.
+pub const PAGE_PARTAGE: u64 = 4096;
+
+/// Une surface dont le client peint lui-même les pixels, dans une mémoire que
+/// la carte lit. Rien n'y est lu avant [`Carte::absorb`], qui copie dans
+/// l'image de la surface : c'est elle, et elle seule, qui est dessinée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Partagee {
+    /// La mémoire, telle que le pilote la connaît.
+    pub resource: u32,
+    /// Octets d'une ligne à la suivante.
+    pub stride: u32,
+    /// Octets d'un tampon au suivant ; il y en a [`TAMPONS`].
+    pub step: u64,
+}
+
+impl Partagee {
+    /// Ce que demande une surface de cette taille ; rien si elle est vide ou
+    /// démesurée. La ressource reste à dire.
+    #[must_use]
+    pub fn of(width: u32, height: u32) -> Option<Self> {
+        let stride = width
+            .checked_mul(4)?
+            .checked_next_multiple_of(PAS_PARTAGE)?;
+        let step = u64::from(stride)
+            .checked_mul(u64::from(height))?
+            .checked_next_multiple_of(PAGE_PARTAGE)?;
+        (step != 0).then_some(Self {
+            resource: 0,
+            stride,
+            step,
+        })
+    }
+
+    /// Octets de tous les tampons.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.step.saturating_mul(u64::from(TAMPONS))
+    }
+
+    /// Où commence ce pixel de ce tampon ; rien si le tampon n'existe pas.
+    #[must_use]
+    pub fn at(&self, tampon: u32, x: u32, y: u32) -> Option<u64> {
+        let row = u64::from(self.stride).checked_mul(u64::from(y))?;
+        (tampon < TAMPONS).then_some(())?;
+        self.step
+            .checked_mul(u64::from(tampon))?
+            .checked_add(row)?
+            .checked_add(u64::from(x).checked_mul(4)?)
+    }
+}
+
+/// Une zone d'une surface partagée que son client a repeinte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Abime {
+    /// La surface.
+    pub surface: SurfaceId,
+    /// Le tampon où elle est peinte.
+    pub tampon: u32,
+    /// La zone, dans le repère de la surface.
+    pub zone: Rect,
+}
+
+impl Abime {
+    /// Juge la zone, sa surface étant partagée et de cette taille, ou non
+    /// (rien). (Règle commune aux cartes.)
+    pub fn judge(&self, size: Option<(u32, u32)>) -> Result<(), CarteError> {
+        let (width, height) = size.ok_or(CarteError::UnknownSurface)?;
+        let inside = !self.zone.is_empty() && Rect::new(0, 0, width, height).contains(&self.zone);
+        if inside && self.tampon < TAMPONS {
+            Ok(())
+        } else {
+            Err(CarteError::Bounds)
+        }
+    }
+}
+
 /// Ce qu'Opale demande à une carte.
 pub trait Carte {
     /// Taille de l'écran, en pixels.
@@ -221,6 +304,31 @@ pub trait Carte {
     fn forget(&mut self, id: SurfaceId);
     /// Taille d'une surface connue.
     fn surface(&self, id: SurfaceId) -> Option<(u32, u32)>;
+    /// Ouvre à son client une mémoire où peindre cette surface d'application,
+    /// une fois. L'oubli de la surface et [`Carte::wipe`] la reprennent : elle
+    /// n'est alors plus projetée nulle part, et la carte l'a effacée. Un refus
+    /// laisse la surface comme elle était. Une carte peut ne pas savoir le
+    /// faire : [`CarteError::UnknownSurface`].
+    fn share(&mut self, _id: SurfaceId) -> Result<Partagee, CarteError> {
+        Err(CarteError::UnknownSurface)
+    }
+    /// Reprend la mémoire partagée de cette surface, dont l'image reste. De
+    /// retour, plus personne ne la voit et la carte l'a effacée. Sans mémoire
+    /// partagée : [`CarteError::UnknownSurface`].
+    fn unshare(&mut self, _id: SurfaceId) -> Result<(), CarteError> {
+        Err(CarteError::UnknownSurface)
+    }
+    /// Copie ces zones, dans l'ordre, des tampons partagés vers les images de
+    /// leurs surfaces. Toutes sont jugées avant la première. La carte ne lit
+    /// plus les tampons une fois finie l'image qui suit, ou dès le retour si
+    /// `alone`, quand aucune ne suit.
+    fn absorb(&mut self, zones: &[Abime], _alone: bool) -> Result<(), CarteError> {
+        if zones.is_empty() {
+            Ok(())
+        } else {
+            Err(CarteError::UnknownSurface)
+        }
+    }
     /// Ouvre une passe : la zone est remplie de `clear` rendu opaque, rien
     /// ne sera écrit en dehors.
     ///
@@ -466,6 +574,10 @@ pub struct FausseCarte {
     /// La part du budget gardée au système, et ce qu'il en tient.
     reserve: u64,
     system_used: u64,
+    /// Les surfaces partagées : leur mémoire, au client.
+    partages: BTreeMap<u32, (Partagee, Vec<u32>)>,
+    /// Numéros de ressource déjà donnés.
+    resources: u32,
 }
 
 /// Octets de carte d'une image de ce nombre de pixels.
@@ -528,7 +640,39 @@ impl FausseCarte {
             used: bytes(count),
             reserve: default_reserve(budget, bytes(count)),
             system_used: 0,
+            partages: BTreeMap::new(),
+            resources: 0,
         })
+    }
+
+    /// La mémoire partagée de cette ressource, telle que son client la voit ;
+    /// rien si elle a été reprise.
+    pub fn lent(&mut self, resource: u32) -> Option<&mut [u32]> {
+        let mut held = self.partages.values_mut();
+        let found = held.find(|(shared, _)| shared.resource == resource)?;
+        Some(found.1.as_mut_slice())
+    }
+
+    /// Reprend la mémoire partagée de cette surface, s'il y en a une.
+    fn recall(&mut self, id: u32) {
+        if let Some((shared, _)) = self.partages.remove(&id) {
+            self.used = self.used.saturating_sub(shared.bytes());
+        }
+    }
+
+    /// Les pixels de cette zone, lus où son client les a peints.
+    fn painted(&self, abime: &Abime) -> Option<Vec<u32>> {
+        let (shared, memory) = self.partages.get(&abime.surface.raw())?;
+        let zone = abime.zone;
+        let (x, y) = (u32::try_from(zone.x).ok()?, u32::try_from(zone.y).ok()?);
+        let mut pixels = Vec::new();
+        for row in 0..zone.h {
+            let at = shared.at(abime.tampon, x, y.checked_add(row)?)?;
+            let start = usize::try_from(at / 4).ok()?;
+            let end = start.checked_add(usize::try_from(zone.w).ok()?)?;
+            pixels.extend_from_slice(memory.get(start..end)?);
+        }
+        Some(pixels)
     }
 
     /// La part du budget gardée aux surfaces du système, en octets.
@@ -690,6 +834,9 @@ impl Carte for FausseCarte {
         if id.is_system() {
             self.system_used = self.system_used.saturating_sub(freed).saturating_add(new);
         }
+        if self.surface(id) != Some((width, height)) {
+            self.recall(id.raw());
+        }
         self.textures.insert(
             id.raw(),
             Texture {
@@ -716,6 +863,10 @@ impl Carte for FausseCarte {
         }
         for texture in core::mem::take(&mut self.textures).into_values() {
             self.used = self.used.saturating_sub(bytes(texture.pixels.len()));
+        }
+        let shared: Vec<u32> = self.partages.keys().copied().collect();
+        for id in shared {
+            self.recall(id);
         }
         self.system_used = 0;
         self.pixels.fill(0);
@@ -751,7 +902,57 @@ impl Carte for FausseCarte {
         Ok(())
     }
 
+    fn share(&mut self, id: SurfaceId) -> Result<Partagee, CarteError> {
+        let Some((width, height)) = self.surface(id).filter(|_| !id.is_system()) else {
+            return Err(CarteError::UnknownSurface);
+        };
+        if self.pass.is_some() || self.partages.contains_key(&id.raw()) {
+            return Err(CarteError::Sequence);
+        }
+        let shared = Partagee::of(width, height).ok_or(CarteError::Size)?;
+        let left = room(id, self.budget, self.used, self.system_used, self.reserve);
+        if shared.bytes() > left {
+            return Err(CarteError::Budget);
+        }
+        self.resources = self.resources.saturating_add(1);
+        let resource = self.resources;
+        let shared = Partagee { resource, ..shared };
+        let words = usize::try_from(shared.bytes() / 4).map_err(|_| CarteError::Size)?;
+        self.used = self.used.saturating_add(shared.bytes());
+        self.partages
+            .insert(id.raw(), (shared, alloc::vec![0; words]));
+        Ok(shared)
+    }
+
+    fn unshare(&mut self, id: SurfaceId) -> Result<(), CarteError> {
+        if self.pass.is_some() {
+            return Err(CarteError::Sequence);
+        }
+        if !self.partages.contains_key(&id.raw()) {
+            return Err(CarteError::UnknownSurface);
+        }
+        self.recall(id.raw());
+        Ok(())
+    }
+
+    fn absorb(&mut self, zones: &[Abime], _alone: bool) -> Result<(), CarteError> {
+        if self.pass.is_some() {
+            return Err(CarteError::Sequence);
+        }
+        for abime in zones {
+            let shared = self.partages.contains_key(&abime.surface.raw());
+            let size = self.surface(abime.surface).filter(|_| shared);
+            abime.judge(size)?;
+        }
+        for abime in zones {
+            let pixels = self.painted(abime).ok_or(CarteError::Bounds)?;
+            self.update(abime.surface, abime.zone, &pixels)?;
+        }
+        Ok(())
+    }
+
     fn forget(&mut self, id: SurfaceId) {
+        self.recall(id.raw());
         if let Some(texture) = self.textures.remove(&id.raw()) {
             let freed = bytes(texture.pixels.len());
             self.used = self.used.saturating_sub(freed);

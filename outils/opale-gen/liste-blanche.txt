@@ -70,6 +70,7 @@ commande vkCmdDraw
 commande vkCmdEndRenderPass
 commande vkCmdCopyBufferToImage
 commande vkCmdCopyImageToBuffer
+commande vkCmdFillBuffer
 commande vkCmdPipelineBarrier
 commande vkEndCommandBuffer
 

@@ -18,8 +18,11 @@
 //! | l'image suivante | [`OP_DRAW`], génération de l'image d'avant (0 : rien à en dire), 0 : montrée ou 1 : laissée, 0 | [`STATUS_PENDING`], ou un refus |
 //! | — son issue | [`OP_RESULT`] | état, ressource et génération ([`remise`]), zone changée depuis la dernière image montrée (rectangle du protocole d'écran), durée du rendu en microsecondes ; tout à 0 : rien de neuf, aucune sortie prise |
 //! | prêter la mémoire de transfert | [`OP_TRANSFER`], octets, 0, 0, et **une poignée** ; sans poignée et 0 octet : la reprendre | [`STATUS_PENDING`], ou un refus ; issue : état |
-//! | créer une surface | [`OP_SURFACE`], numéro et propriétaire, largeur et hauteur, 0 | de même ; issue : état, octets qui restent |
+//! | créer une surface | [`OP_SURFACE`], numéro et propriétaire, largeur et hauteur, 0 ou [`PROTEGEE`] | de même ; issue : état, octets qui restent |
 //! | y copier une zone | [`OP_UPDATE`], numéro et pas, zone, décalage | de même ; issue : état |
+//! | la peindre soi-même | [`OP_SHARE`], numéro, 0, 0 | de même ; issue : état, octets, pas et tampons ([`pair`]), écart entre deux tampons, et **une poignée**, jointe à la première lecture de l'issue |
+//! | dire une zone repeinte | [`OP_DAMAGE`], numéro et tampon, zone, 0 | [`STATUS_OK`] aussitôt, sans issue à chercher, ou un refus |
+//! | ne plus la peindre soi-même | [`OP_UNSHARE`], numéro, 0, 0 | de même ; issue : état, octets qui restent |
 //! | l'oublier | [`OP_FORGET`], numéro, 0, 0 | de même ; issue : état, octets qui restent |
 //! | remplacer la scène | [`OP_SCENE`], couches et bande de confiance, fond, décalage | de même ; issue : état |
 //! | tout oublier | [`OP_WIPE`], 0, 0, 0 | de même ; issue : état, plus petite génération à venir |
@@ -48,6 +51,27 @@
 //! Une scène remplace l'ancienne d'un bloc, ou est refusée entière. Les
 //! numéros de surface sont ceux du client ; ceux de la carte ne sortent pas.
 //!
+//! # Peindre soi-même
+//!
+//! Une surface **partagée** a deux tampons dans une mémoire de la carte, que le
+//! client projette et peint. Il dit les zones repeintes ([`OP_DAMAGE`]) et dans
+//! quel tampon ; la carte les copie dans l'image privée de la surface au début
+//! de l'image suivante ([`OP_DRAW`]). Le tampon nommé est à `opaled` jusqu'à
+//! l'issue bonne de cette image : le client peint l'autre. Seules les zones
+//! dites doivent y être justes : rien d'autre n'en est lu.
+//!
+//! Une surface qu'une autre recouvre rend ses tampons ([`OP_UNSHARE`]) et les
+//! redemande quand elle redevient visible : la carte n'a pas la place d'en
+//! tenir plusieurs aussi grandes que l'écran. Les zones déjà dites sont prises
+//! d'abord ; l'image reste, seul ce qui change est à repeindre.
+//!
+//! La mémoire est **reprise** à cette demande, quand la surface est oubliée, par
+//! [`OP_WIPE`], et à la fin de la séance, quelle qu'en soit la cause, la mort
+//! d'`opaled` comprise : y toucher ensuite est une faute. Le client n'y écrit
+//! donc que par une routine qui y survit (`opale_memoire::Pretee`), et n'en lit
+//! rien. Refusée, ou inconnue d'un service plus ancien, la demande laisse la
+//! surface comme elle était : la copie ([`OP_UPDATE`]) sert toujours.
+//!
 //! « Tout oublier » reprend les sorties au pilote, retire la mémoire de
 //! transfert, recouvre puis détruit les surfaces, noircit tout ce qui a porté
 //! un pixel confié, sans fermer la séance ([`crate::coffre::Coffre::oublier`]).
@@ -75,6 +99,10 @@
 //! qui règle une image a toujours une sortie. Une génération qui n'est pas dehors est refusée
 //! ([`STATUS_BAD_REQUEST`]).
 //!
+//! Fermer ([`OP_CLOSE`]) efface d'abord comme « tout oublier »
+//! ([`crate::coffre::Coffre::clore`]) ; [`STATUS_DEVICE`] dit ce qui n'a pas pu
+//! l'être, et la séance est finie quand même.
+//!
 //! La fermeture n'est dite bonne qu'une fois confirmée par le pilote
 //! graphique ; sans cette preuve, le service meurt, et l'appel de l'issue
 //! échoue. L'écran montre alors l'image neutre du pilote : c'est au
@@ -89,6 +117,7 @@
 //! zone d'[`OP_UPDATE`] a son pas et son alpha.
 
 use crate::remises::Issue;
+use opale_rendu::{Partagee, TAMPONS};
 use opale_scene::Rect;
 
 /// Étiquette du protocole.
@@ -134,6 +163,15 @@ pub const OP_SCENE: u64 = 11;
 /// Demande : tout oublier, sans fermer la séance.
 pub const OP_WIPE: u64 = 12;
 
+/// Demande : une mémoire où peindre soi-même une surface.
+pub const OP_SHARE: u64 = 13;
+/// Demande : une zone d'une surface partagée est repeinte.
+pub const OP_DAMAGE: u64 = 14;
+/// Demande : rendre les tampons d'une surface partagée ; son image reste.
+pub const OP_UNSHARE: u64 = 15;
+/// Dernier mot d'[`OP_SURFACE`] : cette surface ne se partage jamais.
+pub const PROTEGEE: u64 = 1;
+
 /// État : image rendue et écrite.
 pub const STATUS_OK: u64 = 0;
 /// État : demande qui n'est pas exactement du protocole.
@@ -170,6 +208,12 @@ pub const MOTIF_MONTREE: u64 = 8;
 pub const MOTIF_COUCHE: u64 = 9;
 /// Motif : l'image dont l'issue est dite n'est pas dehors.
 pub const MOTIF_GENERATION: u64 = 10;
+
+/// Motif : la surface est protégée, ou du système : jamais partagée.
+pub const MOTIF_PROTEGEE: u64 = 11;
+/// Motif : la surface est déjà partagée (elle ne prend plus de copie), ou ne
+/// l'est pas (elle n'a pas de tampon à dire repeint).
+pub const MOTIF_PARTAGE: u64 = 12;
 
 /// Octets de la mémoire de transfert, au plus.
 pub const MAX_TRANSFER: u64 = 64 << 20;
@@ -276,7 +320,13 @@ pub enum Demande {
         owner: u32,
         /// Largeur et hauteur.
         size: (u32, u32),
+        /// Jamais partagée.
+        protegee: bool,
     },
+    /// Ouvrir à l'appelant une mémoire où peindre cette surface.
+    Partager(u32),
+    /// La lui reprendre ; l'image reste.
+    Departager(u32),
     /// Changer une zone d'une surface.
     Update {
         /// Son numéro.
@@ -305,13 +355,27 @@ pub enum Demande {
     Wipe,
 }
 
+/// Une zone repeinte : numéro, tampon et rectangle. Rien si ces mots ne sont
+/// pas une [`OP_DAMAGE`], un motif si c'en est une mal faite.
+#[must_use]
+pub fn abime(label: u32, words: [u64; 4], handles: u8) -> Option<Result<(u32, u32, Rect), u64>> {
+    let [op, name, zone, rest] = words;
+    if label != LABEL || op != OP_DAMAGE {
+        return None;
+    }
+    let (number, tampon) = halves(name);
+    let whole = number != 0 && rest == 0 && handles == 0;
+    let said = (number, tampon, unzone(zone));
+    Some(whole.then_some(said).ok_or(MOTIF_FORME))
+}
+
 /// La demande que disent ces mots ; rien si ce n'est pas l'une des demandes
 /// de scène, un motif si c'en est une mal faite. Seuls les champs sont jugés
 /// ici, pas ce qu'ils désignent.
 #[must_use]
 pub fn demande(label: u32, words: [u64; 4], handles: u8) -> Option<Result<Demande, u64>> {
     let [op, a, b, c] = words;
-    if label != LABEL || !(OP_TRANSFER..=OP_WIPE).contains(&op) {
+    if label != LABEL || op == OP_DAMAGE || !(OP_TRANSFER..=OP_UNSHARE).contains(&op) {
         return None;
     }
     Some(lire(op, [a, b, c], handles).ok_or(MOTIF_FORME))
@@ -327,13 +391,22 @@ fn lire(op: u64, words: [u64; 3], handles: u8) -> Option<Demande> {
     }
     match (op, words) {
         (OP_TRANSFER, [0, 0, 0]) => Some(Demande::Rendre),
-        (OP_SURFACE, [name, size, 0]) => {
+        (OP_SHARE, [number, 0, 0]) => {
+            let number = u32::try_from(number).ok()?;
+            (number != 0).then_some(Demande::Partager(number))
+        }
+        (OP_UNSHARE, [number, 0, 0]) => {
+            let number = u32::try_from(number).ok()?;
+            (number != 0).then_some(Demande::Departager(number))
+        }
+        (OP_SURFACE, [name, size, kind @ (0 | PROTEGEE)]) => {
             let ((number, owner), (width, height)) = (halves(name), halves(size));
             let size = side(u64::from(width), u64::from(height))?;
             (number != 0).then_some(Demande::Surface {
                 number,
                 owner,
                 size,
+                protegee: kind == PROTEGEE,
             })
         }
         (OP_UPDATE, [name, zone, offset]) => {
@@ -361,6 +434,17 @@ fn lire(op: u64, words: [u64; 3], handles: u8) -> Option<Demande> {
         (OP_WIPE, [0, 0, 0]) => Some(Demande::Wipe),
         _ => None,
     }
+}
+
+/// La mémoire qu'annonce cette issue d'[`OP_SHARE`], jugée par le client : celle
+/// que demande une surface de cette taille, et rien d'autre. Il n'en projette
+/// ainsi jamais plus que ce qu'il a demandé, quoi que dise un service moins
+/// fiable que lui.
+#[must_use]
+pub fn partagee(answer: [u64; 4], (width, height): (u32, u32)) -> Option<Partagee> {
+    let place = Partagee::of(width, height)?;
+    let form = pair(place.stride, TAMPONS);
+    (answer == [STATUS_OK, place.bytes(), form, place.step]).then_some(place)
 }
 
 /// Le mot qui range deux moitiés, la basse d'abord.
@@ -406,7 +490,7 @@ fn halves(word: u64) -> (u32, u32) {
 #[must_use]
 pub fn faute(label: u32, words: [u64; 4], seance: bool) -> u64 {
     let [op, ..] = words;
-    let last = if seance { OP_WIPE } else { OP_OPEN };
+    let last = if seance { OP_UNSHARE } else { OP_OPEN };
     if label == LABEL && (OP_FRAME..=last).contains(&op) {
         MOTIF_FORME
     } else {

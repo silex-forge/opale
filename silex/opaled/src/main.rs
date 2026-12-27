@@ -45,15 +45,16 @@ use opale_silex::coffre::{Transfert as _, derniere, refus};
 use opale_silex::delai::Delai;
 use opale_silex::garde::{REFUS, repos};
 use opale_silex::image::{self, Seance};
-use opale_silex::porteur::{Pilote, Porteur, Reglages};
+use opale_silex::porteur::{Pilote, Porteur, Pret, Reglages};
 use opale_silex::premiere;
 use opale_venus::ring::Shared;
 use opale_vulkan::CarteVulkan;
 use partage::Partage;
 use quartz_rt::{Buffer, Line, Say, rights, say};
 use quartz_wire::accel::{
-    FLAG_MAPPABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_OFFER, OP_BLOB_TAKE, OP_BYE, OP_HELLO, OP_RESULT,
-    OP_SUBMIT, STATUS_BUSY, STATUS_NONE, STATUS_OK, STATUS_PENDING, STATUS_WINDOW,
+    FLAG_MAPPABLE, FLAG_SHAREABLE, LABEL, OP_BLOB_CREATE, OP_BLOB_DESTROY, OP_BLOB_OFFER,
+    OP_BLOB_TAKE, OP_BYE, OP_HELLO, OP_RESULT, OP_SUBMIT, STATUS_BUSY, STATUS_NONE, STATUS_OK,
+    STATUS_PENDING, STATUS_WINDOW,
 };
 use quartz_wire::{Call, Words};
 
@@ -117,6 +118,9 @@ struct Gpu {
     lifeline: u64,
     /// Octets du capset de la session ouverte.
     capset: u64,
+    /// Le dernier blob prêté, ressource et poignée, tant qu'elle n'est pas
+    /// partie chez qui tient la séance.
+    lent: Option<(u32, u64)>,
     /// Les objets de la carte dont se sert la commande bloquante.
     #[cfg(feature = "essai-bloque")]
     seen: Option<bloque::Objects>,
@@ -187,23 +191,38 @@ impl Gpu {
     }
 
     /// Demande un blob : sa ressource et sa poignée.
-    fn blob(&mut self, bytes: u64, blob: u64) -> Option<(u32, u64)> {
-        let answer = self.request([OP_BLOB_CREATE, bytes, blob, FLAG_MAPPABLE], &[], None)?;
+    fn blob(&mut self, bytes: u64, blob: u64, flags: u64) -> Option<(u32, u64)> {
+        self.ask_blob(bytes, blob, flags).ok().flatten()
+    }
+
+    /// Le même ; rien si le pilote dit ne pas l'avoir créé, [`Muet`] si on ne
+    /// sait pas.
+    fn ask_blob(&mut self, bytes: u64, blob: u64, flags: u64) -> Result<Option<(u32, u64)>, Muet> {
+        let answer = self
+            .request([OP_BLOB_CREATE, bytes, blob, flags], &[], None)
+            .ok_or(Muet)?;
         if let ([STATUS_OK, resource, got, _cache], Some(handle)) = (answer.words, answer.handle)
             && got == bytes
             && let Ok(resource) = u32::try_from(resource)
         {
-            return Some((resource, handle));
+            return Ok(Some((resource, handle)));
         }
         if let Some(stray) = answer.handle {
             let _ = handle_close(stray);
         }
-        if let [STATUS_WINDOW, ..] = answer.words {
-            say(b"opaled: driver window used up until the driver starts again\n");
+        match answer.words {
+            [STATUS_OK, ..] => return Err(Muet),
+            [STATUS_WINDOW, ..] => {
+                say(b"opaled: driver window used up until the driver starts again\n");
+            }
+            _ => {}
         }
-        None
+        Ok(None)
     }
 }
+
+/// Le pilote n'a pas répondu, ou n'importe quoi.
+struct Muet;
 
 impl Sessions for Gpu {
     fn bonjour(&mut self) -> Bonjour {
@@ -219,6 +238,7 @@ impl Sessions for Gpu {
     }
 
     fn adieu(&mut self) -> bool {
+        self.forget_lent();
         self.told([OP_BYE, 0, 0, 0]).is_some()
     }
 }
@@ -227,17 +247,36 @@ impl Pilote for Gpu {
     type Memory = Partage;
 
     fn create(&mut self, bytes: u64, blob: u64) -> Option<(u32, Partage)> {
-        let (resource, handle) = self.blob(bytes, blob)?;
+        let (resource, handle) = self.blob(bytes, blob, FLAG_MAPPABLE)?;
         // Un blob d'identifiant non nul est une mémoire de la carte.
         let memory = Partage::map(handle, bytes, true, blob != 0)?;
         Some((resource, memory))
     }
 
     fn export(&mut self, bytes: u64, blob: u64) -> Option<u32> {
-        let (resource, handle) = self.blob(bytes, blob)?;
+        let (resource, handle) = self.blob(bytes, blob, FLAG_MAPPABLE)?;
         // Le blob vit jusqu'à la fin de la session, sans sa poignée.
         let _ = handle_close(handle);
         Some(resource)
+    }
+
+    fn lend(&mut self, bytes: u64, blob: u64) -> Pret {
+        let flags = FLAG_MAPPABLE | FLAG_SHAREABLE;
+        let (resource, handle) = match self.ask_blob(bytes, blob, flags) {
+            Ok(Some(made)) => made,
+            Ok(None) => return Pret::Refuse,
+            Err(Muet) => return Pret::Muet,
+        };
+        self.forget_lent();
+        self.lent = Some((resource, handle));
+        Pret::Fait(resource)
+    }
+
+    /// Le pilote ne répond bon qu'une fois le blob repris partout et rendu par
+    /// la carte.
+    fn recall(&mut self, resource: u32) -> Option<()> {
+        self.forget_lent();
+        self.told([OP_BLOB_DESTROY, u64::from(resource), 0, 0])
     }
 
     fn submit(&mut self, command: &[u8]) -> Option<()> {
@@ -266,6 +305,32 @@ impl Pilote for Gpu {
 }
 
 impl Gpu {
+    /// Ferme la poignée d'un blob prêté que personne n'est venu chercher.
+    fn forget_lent(&mut self) {
+        if let Some((_, handle)) = self.lent.take() {
+            // Reprise par le pilote, elle est déjà morte.
+            let _ = handle_close(handle);
+        }
+    }
+
+    /// Répond ces mots, et confie la poignée de ce blob prêté : lire, écrire,
+    /// projeter, sans pouvoir la confier plus loin. Partie ou non, elle n'est
+    /// plus ici.
+    fn give(&mut self, words: Words, resource: u32) {
+        let held = self.lent.take_if(|(lent, _)| *lent == resource);
+        let Some((_, handle)) = held else {
+            answer(words);
+            return;
+        };
+        let granted = Rights::READ.union(Rights::WRITE).union(Rights::MAP);
+        self.buffer.attach(handle, granted);
+        if reply(message_info(0, 1, image::LABEL, false), words).is_err() {
+            let _ = handle_close(handle);
+            // Sans la poignée, l'appelant ne peut qu'oublier la surface.
+            answer(words);
+        }
+    }
+
     /// Remet à qui tient l'écran l'image qui commence ce blob : elle n'est
     /// plus écrite avant d'être reprise ([`Gpu::take`]).
     fn offer(&mut self, resource: u32, (width, height): (u32, u32), stride: u32) -> Option<()> {
@@ -475,6 +540,7 @@ extern "C" fn basalte_main(word: u64, _: u64) -> ! {
         buffer,
         lifeline,
         capset: 0,
+        lent: None,
         #[cfg(feature = "essai-bloque")]
         seen: None,
     };

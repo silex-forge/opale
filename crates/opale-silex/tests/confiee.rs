@@ -14,11 +14,12 @@ use std::cell::Cell;
 
 use opale_rendu::{Carte, CarteError, FausseCarte, RenduError, Tirage};
 use opale_scene::{Rect, SurfaceId};
-use opale_silex::confiee::{BAND_PIXELS, Budget, Confiee, Echec, Lecture};
+use opale_silex::confiee::{BAND_PIXELS, Budget, Confiee, Echec, Lecture, SYSTEM};
 use opale_silex::image::{
     Demande, LABEL, MAX_TRANSFER, MOTIF_BUDGET, MOTIF_COUCHE, MOTIF_FORME, MOTIF_MONTREE,
-    MOTIF_NUMERO, MOTIF_PLACES, MOTIF_TAILLE, MOTIF_TRANSFERT, OP_FORGET, OP_KEEP, OP_SCENE,
-    OP_SURFACE, OP_TRANSFER, OP_UPDATE, OP_WIPE, demande,
+    MOTIF_NUMERO, MOTIF_PARTAGE, MOTIF_PLACES, MOTIF_PROTEGEE, MOTIF_TAILLE, MOTIF_TRANSFERT,
+    OP_DAMAGE, OP_FORGET, OP_KEEP, OP_SCENE, OP_SHARE, OP_SURFACE, OP_TRANSFER, OP_UNSHARE,
+    OP_UPDATE, OP_WIPE, PROTEGEE, abime, demande, zone,
 };
 
 const W: u32 = 64;
@@ -110,9 +111,16 @@ fn every_request_is_read_exactly() {
         Ok(Demande::Surface {
             number: 7,
             owner: 3,
-            size: (20, 10)
+            size: (20, 10),
+            protegee: false
         })
     );
+    assert!(matches!(
+        read([OP_SURFACE, pair(7, 3), pair(20, 10), PROTEGEE], 0),
+        Ok(Demande::Surface { protegee: true, .. })
+    ));
+    assert_eq!(read([OP_SHARE, 7, 0, 0], 0), Ok(Demande::Partager(7)));
+    assert_eq!(read([OP_UNSHARE, 7, 0, 0], 0), Ok(Demande::Departager(7)));
     assert_eq!(
         read([OP_UPDATE, pair(7, 80), 5, 4096], 0),
         Ok(Demande::Update {
@@ -143,7 +151,15 @@ fn every_request_is_read_exactly() {
         ([OP_SURFACE, pair(0, 3), pair(20, 10), 0], 0),
         ([OP_SURFACE, pair(7, 3), pair(0, 10), 0], 0),
         ([OP_SURFACE, pair(7, 3), pair(20, 4097), 0], 0),
-        ([OP_SURFACE, pair(7, 3), pair(20, 10), 1], 0),
+        ([OP_SURFACE, pair(7, 3), pair(20, 10), 2], 0),
+        ([OP_SHARE, 0, 0, 0], 0),
+        ([OP_SHARE, 1 << 32 | 7, 0, 0], 0),
+        ([OP_SHARE, 7, 1, 0], 0),
+        ([OP_SHARE, 7, 0, 0], 1),
+        ([OP_UNSHARE, 0, 0, 0], 0),
+        ([OP_UNSHARE, 1 << 32 | 7, 0, 0], 0),
+        ([OP_UNSHARE, 7, 0, 1], 0),
+        ([OP_UNSHARE, 7, 0, 0], 1),
         ([OP_SURFACE, pair(7, 3), pair(20, 10), 0], 1),
         ([OP_UPDATE, pair(7, 81), 5, 4096], 0),
         ([OP_UPDATE, pair(0, 80), 5, 4096], 0),
@@ -158,13 +174,27 @@ fn every_request_is_read_exactly() {
     }
     assert_eq!(demande(LABEL ^ 1, [OP_WIPE, 0, 0, 0], 0), None);
     assert_eq!(demande(LABEL, [OP_KEEP, 0, 0, 0], 0), None);
-    assert_eq!(demande(LABEL, [OP_WIPE + 1, 0, 0, 0], 0), None);
+    assert_eq!(demande(LABEL, [OP_DAMAGE, 7, 5, 0], 0), None);
+    let zone = zone(Rect::new(1, 2, 3, 4)).unwrap();
+    assert_eq!(
+        abime(LABEL, [OP_DAMAGE, pair(7, 1), zone, 0], 0),
+        Some(Ok((7, 1, Rect::new(1, 2, 3, 4))))
+    );
+    for (words, handles) in [
+        ([OP_DAMAGE, pair(0, 1), zone, 0], 0),
+        ([OP_DAMAGE, pair(7, 1), zone, 1], 0),
+        ([OP_DAMAGE, pair(7, 1), zone, 0], 1),
+    ] {
+        assert_eq!(abime(LABEL, words, handles), Some(Err(MOTIF_FORME)));
+    }
+    assert_eq!(abime(LABEL ^ 1, [OP_DAMAGE, 7, zone, 0], 0), None);
+    assert_eq!(abime(LABEL, [OP_SHARE, 7, 0, 0], 0), None);
 }
 
 #[test]
 fn a_surface_is_transparent_until_written_then_only_its_zone_changes() {
     let (mut confiee, mut carte) = started();
-    confiee.create(&mut carte, (1, 9), (8, 8)).unwrap();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
     pose(&mut confiee, &[couche(1, 9, (4, 4, 8, 8), 1)]).unwrap();
     let whole = Rect::new(0, 0, W, H);
     assert_eq!(confiee.draw(&mut carte, AUCUNE), Ok(Some(whole)));
@@ -207,7 +237,7 @@ fn every_width_stride_and_offset_lands_exactly() {
             for lead in [0, 1, 3] {
                 let context = format!("{w}x{h}, pas +{pad}, décalage {lead}");
                 let (mut confiee, mut carte) = started();
-                confiee.create(&mut carte, (1, 9), (16, 16)).unwrap();
+                confiee.create(&mut carte, (1, 9), (16, 16), false).unwrap();
                 pose(&mut confiee, &[couche(1, 9, (0, 0, 16, 16), 1)]).unwrap();
                 let stride = w + pad;
                 let last = lead + stride * (h - 1) + w;
@@ -252,7 +282,7 @@ fn a_zone_larger_than_a_band_arrives_whole() {
     assert!(w * h > 2 * BAND_PIXELS);
     let mut carte = FausseCarte::new(w, h).unwrap();
     let mut confiee = Confiee::new(w, h, MOST);
-    confiee.create(&mut carte, (1, 9), (w, h)).unwrap();
+    confiee.create(&mut carte, (1, 9), (w, h), false).unwrap();
     let words: Vec<u32> = (0..w * h).map(|i| 0xFF00_0000 | i).collect();
     let source = Memoire::of(&words);
     let zone = Rect::new(0, 0, w, h);
@@ -267,13 +297,13 @@ fn a_zone_larger_than_a_band_arrives_whole() {
 #[test]
 fn a_surface_request_out_of_bounds_changes_nothing() {
     let (mut confiee, mut carte) = started();
-    confiee.create(&mut carte, (1, 9), (8, 8)).unwrap();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
     assert_eq!(
-        confiee.create(&mut carte, (1, 9), (8, 8)),
+        confiee.create(&mut carte, (1, 9), (8, 8), false),
         refus(MOTIF_NUMERO)
     );
     assert_eq!(
-        confiee.create(&mut carte, (2, 9), (4096, 32768)),
+        confiee.create(&mut carte, (2, 9), (4096, 32768), false),
         refus(MOTIF_TAILLE)
     );
     let source = Memoire::of(&[0xFFFF_FFFF; 64]);
@@ -312,41 +342,43 @@ fn places_and_budget_run_out_without_ending_the_session() {
     let (mut confiee, mut carte) = started();
     for number in 1..=56 {
         confiee
-            .create(&mut carte, (number, number), (1, 1))
+            .create(&mut carte, (number, number), (1, 1), false)
             .unwrap();
     }
     assert_eq!(
-        confiee.create(&mut carte, (57, 57), (1, 1)),
+        confiee.create(&mut carte, (57, 57), (1, 1), false),
         refus(MOTIF_PLACES)
     );
     for number in 60..68 {
-        confiee.create(&mut carte, (number, 0), (1, 1)).unwrap();
+        confiee
+            .create(&mut carte, (number, 0), (1, 1), false)
+            .unwrap();
     }
     assert_eq!(
-        confiee.create(&mut carte, (68, 0), (1, 1)),
+        confiee.create(&mut carte, (68, 0), (1, 1), false),
         refus(MOTIF_PLACES)
     );
     // Un numéro oublié ressert, sous un autre propriétaire.
     confiee.forget(&mut carte, 3).unwrap();
     assert_eq!(confiee.forget(&mut carte, 3), refus(MOTIF_NUMERO));
-    confiee.create(&mut carte, (3, 57), (1, 1)).unwrap();
+    confiee.create(&mut carte, (3, 57), (1, 1), false).unwrap();
 
     let screen = u64::from(W * H * 4);
     let mut carte = FausseCarte::with_budget(W, H, screen + 1000).unwrap();
     let mut confiee = Confiee::new(W, H, MOST);
     // Un huitième n'est qu'au système.
     assert_eq!(
-        confiee.create(&mut carte, (1, 9), (15, 15)),
+        confiee.create(&mut carte, (1, 9), (15, 15), false),
         refus(MOTIF_BUDGET)
     );
     // Refusé, le numéro n'est pas pris.
-    confiee.create(&mut carte, (1, 9), (14, 15)).unwrap();
+    confiee.create(&mut carte, (1, 9), (14, 15), false).unwrap();
 }
 
 #[test]
 fn a_surface_on_screen_is_not_forgotten() {
     let (mut confiee, mut carte) = started();
-    confiee.create(&mut carte, (1, 9), (8, 8)).unwrap();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
     pose(&mut confiee, &[couche(1, 9, (0, 0, 8, 8), 1)]).unwrap();
     assert_eq!(confiee.forget(&mut carte, 1), refus(MOTIF_MONTREE));
     pose(&mut confiee, &[]).unwrap();
@@ -357,8 +389,8 @@ fn a_surface_on_screen_is_not_forgotten() {
 #[test]
 fn a_refused_scene_says_which_layer_and_changes_nothing() {
     let (mut confiee, mut carte) = started();
-    confiee.create(&mut carte, (1, 9), (8, 8)).unwrap();
-    confiee.create(&mut carte, (2, 0), (8, 8)).unwrap();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
+    confiee.create(&mut carte, (2, 0), (8, 8), false).unwrap();
     let at = (0, 0, 8, 8);
     let good = couche(1, 9, at, 1);
     pose(&mut confiee, &[good]).unwrap();
@@ -482,7 +514,7 @@ fn nothing_confided_survives_a_wipe() {
     let (mut confiee, mut carte) = started();
     let size = (8, 8);
     for round in 0..3 {
-        confiee.create(&mut carte, (1, 9), size).unwrap();
+        confiee.create(&mut carte, (1, 9), size, false).unwrap();
         pose(&mut confiee, &[couche(1, 9, (0, 0, 8, 8), 1)]).unwrap();
         confiee.draw(&mut carte, AUCUNE).unwrap();
         assert!(!carte.pixels().contains(&MARK), "tour {round}");
@@ -558,10 +590,10 @@ fn a_card_that_fails_ends_the_session() {
     let mut confiee = Confiee::new(W, H, MOST);
     let mut carte = Rompue(FausseCarte::new(W, H).unwrap());
     assert_eq!(
-        confiee.create(&mut carte, (1, 9), (1, 1)),
+        confiee.create(&mut carte, (1, 9), (1, 1), false),
         Err(Echec::Carte)
     );
-    confiee.create(&mut carte, (1, 9), (8, 8)).unwrap();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
     assert_eq!(
         peint(&mut confiee, &mut carte, 1, (8, 8), BLACK),
         Err(Echec::Carte)
@@ -590,7 +622,9 @@ fn any_suite_of_scenes_ends_on_the_screen_of_the_last_one() {
     let mut colours = [0_u32; 4];
     for (number, size) in (1..).zip(sizes) {
         let owner = if number == 4 { 0 } else { number };
-        confiee.create(&mut carte, (number, owner), size).unwrap();
+        confiee
+            .create(&mut carte, (number, owner), size, false)
+            .unwrap();
     }
     for round in 0..rounds {
         if roll(2) == 0 {
@@ -640,7 +674,9 @@ fn any_suite_of_scenes_ends_on_the_screen_of_the_last_one() {
         let (mut fresh, mut other) = started();
         for (number, size) in (1..).zip(sizes) {
             let owner = if number == 4 { 0 } else { number };
-            fresh.create(&mut other, (number, owner), size).unwrap();
+            fresh
+                .create(&mut other, (number, owner), size, false)
+                .unwrap();
             let colour = colours[number as usize - 1];
             peint(&mut fresh, &mut other, number, size, colour).unwrap();
         }
@@ -680,4 +716,158 @@ fn the_budget_follows_the_screen() {
         // L'écran, son relais, l'échange et deux sorties y tiennent.
         assert!(budget.work > 4 * screen + staging);
     }
+}
+
+/// La mémoire partagée de cette surface, telle que son client la peint.
+fn memoire(carte: &mut FausseCarte, resource: u32) -> &mut [u32] {
+    carte.lent(resource).unwrap()
+}
+
+#[test]
+fn a_shared_surface_shows_what_its_client_painted_once_said() {
+    let (mut confiee, mut carte) = started();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
+    let place = confiee.share(&mut carte, 1).unwrap();
+    pose(&mut confiee, &[couche(1, 9, (0, 0, 8, 8), 1)]).unwrap();
+    assert!(confiee.draw(&mut carte, AUCUNE).unwrap().is_some());
+    memoire(&mut carte, place.resource).fill(0xFFAA_0001);
+    // Peint, mais pas dit : rien de neuf.
+    assert_eq!(confiee.draw(&mut carte, AUCUNE), Ok(None));
+    let zone = Rect::new(2, 1, 3, 2);
+    confiee.repeint(1, 0, zone).unwrap();
+    assert_eq!(confiee.draw(&mut carte, AUCUNE), Ok(Some(zone)));
+    let painted = carte.pixels().iter().filter(|p| **p == 0xFFAA_0001);
+    assert_eq!(painted.count(), 6);
+    // Dit une fois, pris une fois.
+    assert_eq!(confiee.draw(&mut carte, AUCUNE), Ok(None));
+}
+
+#[test]
+fn a_zone_of_a_hidden_surface_is_taken_all_the_same() {
+    let (mut confiee, mut carte) = started();
+    confiee.create(&mut carte, (1, 9), (8, 8), false).unwrap();
+    let place = confiee.share(&mut carte, 1).unwrap();
+    confiee.draw(&mut carte, AUCUNE).unwrap();
+    memoire(&mut carte, place.resource).fill(0xFFAA_0002);
+    confiee.repeint(1, 1, Rect::new(0, 0, 8, 8)).unwrap();
+    assert_eq!(confiee.draw(&mut carte, AUCUNE), Ok(None));
+    // Le tampon est rendu à son client : ce qu'il y peint ensuite ne compte pas.
+    memoire(&mut carte, place.resource).fill(0);
+    pose(&mut confiee, &[couche(1, 9, (0, 0, 8, 8), 1)]).unwrap();
+    confiee.draw(&mut carte, AUCUNE).unwrap();
+    assert!(carte.pixels().contains(&0xFFAA_0002));
+}
+
+#[test]
+fn protected_surfaces_are_never_shared() {
+    let (mut confiee, mut carte) = started();
+    confiee.create(&mut carte, (1, 9), (8, 8), true).unwrap();
+    confiee
+        .create(&mut carte, (2, SYSTEM), (8, 8), false)
+        .unwrap();
+    for number in [1, 2] {
+        let refused = confiee.share(&mut carte, number);
+        assert_eq!(refused, Err(Echec::Refus(MOTIF_PROTEGEE, 0)));
+    }
+}
+
+#[test]
+fn a_shared_surface_takes_no_copy_and_the_others_no_zone() {
+    let (mut confiee, mut carte) = started();
+    let zone = Rect::new(0, 0, 8, 8);
+    for number in [1, 2] {
+        confiee
+            .create(&mut carte, (number, 9), (8, 8), false)
+            .unwrap();
+    }
+    confiee.share(&mut carte, 1).unwrap();
+    assert_eq!(
+        confiee.share(&mut carte, 1),
+        Err(Echec::Refus(MOTIF_PARTAGE, 0))
+    );
+    let copy = Demande::Update {
+        number: 1,
+        stride: 32,
+        zone: image_zone(zone),
+        offset: 0,
+    };
+    assert_eq!(confiee.juger(Some(4096), &copy), Err(MOTIF_PARTAGE));
+    assert_eq!(confiee.repeint(2, 0, zone), Err(MOTIF_PARTAGE));
+    assert_eq!(confiee.repeint(3, 0, zone), Err(MOTIF_NUMERO));
+    for (tampon, zone) in [
+        (2, zone),
+        (0, Rect::new(1, 0, 8, 8)),
+        (0, Rect::new(0, 0, 0, 8)),
+    ] {
+        assert_eq!(confiee.repeint(1, tampon, zone), Err(MOTIF_TAILLE));
+    }
+}
+
+/// Cachée, une surface rend ses tampons : ce qui y était dit est pris d'abord,
+/// son image reste, elle se copie de nouveau, et se repartage.
+#[test]
+fn a_covered_surface_gives_its_buffers_back_and_keeps_its_image() {
+    let (mut confiee, mut carte) = started();
+    for number in [1, 2] {
+        let name = (number, 9);
+        confiee.create(&mut carte, name, (8, 8), false).unwrap();
+    }
+    let motif = |motif| Err(Echec::Refus(motif, 0));
+    assert_eq!(confiee.unshare(&mut carte, 1), motif(MOTIF_PARTAGE));
+    assert_eq!(confiee.unshare(&mut carte, 3), motif(MOTIF_NUMERO));
+    let (one, two) = (
+        confiee.share(&mut carte, 1).unwrap(),
+        confiee.share(&mut carte, 2).unwrap(),
+    );
+    memoire(&mut carte, one.resource).fill(0xFFAA_0003);
+    memoire(&mut carte, two.resource).fill(0xFFAA_0004);
+    let zone = Rect::new(0, 0, 8, 8);
+    confiee.repeint(1, 1, zone).unwrap();
+    confiee.repeint(2, 0, zone).unwrap();
+    confiee.unshare(&mut carte, 1).unwrap();
+    assert!(carte.lent(one.resource).is_none());
+    assert_eq!(confiee.repeint(1, 0, zone), Err(MOTIF_PARTAGE));
+    for number in [1, 2] {
+        pose(&mut confiee, &[couche(1, 9, (0, 0, 8, 8), number)]).unwrap();
+        confiee.draw(&mut carte, AUCUNE).unwrap();
+        assert!(carte.pixels().contains(&(0xFFAA_0002 + number)));
+    }
+    let copy = Demande::Update {
+        number: 1,
+        stride: 32,
+        zone: image_zone(zone),
+        offset: 0,
+    };
+    assert_eq!(confiee.juger(Some(4096), &copy), Ok(()));
+    confiee.share(&mut carte, 1).unwrap();
+}
+
+fn image_zone(rect: Rect) -> u64 {
+    zone(rect).unwrap()
+}
+
+#[test]
+fn zones_and_shares_are_bounded() {
+    let (mut confiee, mut carte) = started();
+    for number in 1..=17 {
+        confiee
+            .create(&mut carte, (number, 9), (8, 8), false)
+            .unwrap();
+    }
+    for number in 1..=16 {
+        confiee.share(&mut carte, number).unwrap();
+    }
+    assert_eq!(
+        confiee.share(&mut carte, 17),
+        Err(Echec::Refus(MOTIF_PLACES, 0))
+    );
+    let zone = Rect::new(0, 0, 1, 1);
+    for _ in 0..64 {
+        confiee.repeint(1, 0, zone).unwrap();
+    }
+    assert_eq!(confiee.repeint(1, 0, zone), Err(MOTIF_PLACES));
+    // Oubliée, ses zones partent avec elle.
+    confiee.forget(&mut carte, 1).unwrap();
+    confiee.repeint(2, 0, zone).unwrap();
+    confiee.draw(&mut carte, AUCUNE).unwrap();
 }

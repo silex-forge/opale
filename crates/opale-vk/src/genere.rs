@@ -5154,6 +5154,22 @@ pub fn vk_cmd_end_render_pass(enc: &mut Encoder<'_>, cmd_flags: u32, command_buf
     Ok(())
 }
 
+/// Numéro de `vkCmdFillBuffer`.
+pub const VK_COMMAND_TYPE_vkCmdFillBuffer_EXT: i32 = 118;
+
+/// Écrit `vkCmdFillBuffer`.
+#[allow(clippy::too_many_arguments)]
+pub fn vk_cmd_fill_buffer(enc: &mut Encoder<'_>, cmd_flags: u32, command_buffer: VkCommandBuffer, dst_buffer: VkBuffer, dst_offset: VkDeviceSize, size: VkDeviceSize, data: u32) -> Result<(), EncodeError> {
+    enc.i32(VK_COMMAND_TYPE_vkCmdFillBuffer_EXT)?;
+    enc.u32(cmd_flags)?;
+    enc.u64(command_buffer.0)?;
+    enc.u64(dst_buffer.0)?;
+    enc.u64(dst_offset)?;
+    enc.u64(size)?;
+    enc.u32(data)?;
+    Ok(())
+}
+
 /// Numéro de `vkCmdPipelineBarrier`.
 pub const VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT: i32 = 126;
 

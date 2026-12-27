@@ -1,6 +1,7 @@
 //! Ce qu'`opaled` fait de plus délicat avec la mémoire, à part pour être
 //! essayé sur l'hôte et sous Miri : lire et écrire une mémoire que d'autres
-//! changent, et un tas qui efface tout bloc qu'on lui rend.
+//! changent, y peindre en survivant à sa reprise, et un tas qui efface tout
+//! bloc qu'on lui rend.
 //!
 //! Rien ici ne connaît le noyau : l'adresse et la taille d'une projection
 //! sont données par `opaled` (`partage`), qui en répond.
@@ -9,8 +10,11 @@
 extern crate alloc;
 
 mod acces;
+mod pretee;
 
 use alloc::alloc::{GlobalAlloc, Layout};
+
+pub use pretee::{Lignes, Pretee, Refus};
 
 /// Une mémoire projetée chez nous, que d'autres (l'hôte, la carte, un
 /// client) lisent et écrivent au même instant.

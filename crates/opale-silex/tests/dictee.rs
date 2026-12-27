@@ -74,7 +74,8 @@ impl Canal for Service {
                 number,
                 owner,
                 size,
-            } => confiee.create(carte, (number, owner), size),
+                protegee,
+            } => confiee.create(carte, (number, owner), size, protegee),
             Demande::Update {
                 number,
                 stride,

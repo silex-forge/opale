@@ -13,9 +13,10 @@ accéléré : le rendu processeur de Jaspe reste opaque et sans animation.
 
 L'opale est une pierre qui ne vaut que par la lumière qu'elle renvoie.
 
-**État : 0.13.3** — Opale reçoit d'un bureau sa scène et ses surfaces, les
-compose sous QEMU, et la carte porte l'image à l'écran sans le processeur ; ce
-que le bureau lui copie passe bien plus vite (tableau dans `CHANGELOG.md`).
+**État : 0.14.0** — Opale reçoit d'un bureau sa scène et ses surfaces, les
+compose sous QEMU, et la carte porte l'image à l'écran sans le processeur ; le
+bureau peut peindre lui-même dans une mémoire que la carte lit, sans copie à
+envoyer (tableau dans `CHANGELOG.md`).
 
 ## Ce qu'elle fait
 
@@ -96,7 +97,7 @@ indépendantes sont dans `docs/relectures.md`, l'histoire dans `CHANGELOG.md`.
 | `crates/opale-vulkan` | la carte Vulkan : le trait `Carte` réalisé par des commandes Venus au-dessus d'un `Transport` ; écran, textures, sept pipelines, budget de mémoire, remise en ordre après un refus de l'hôte, carte perdue après une commande sans réponse | oui (`alloc`) |
 | `crates/opale-venus` | transport de Venus : jeu de capacités jugé (`capset`), anneau de commandes en mémoire partagée face à un hôte hostile (`ring`), derrière le trait `Shared`. Aucune allocation, aucun `unsafe` | oui |
 | `crates/opale-silex` | ce qu'Opale fait sur Silex, hors de ce qui touche le noyau : le porteur des commandes Venus au-dessus du pilote graphique (`porteur`), la première image (`premiere`), le protocole d'`opaled` (`image`), la scène confiée (`confiee`), le coffre d'une séance et son oubli (`coffre`) et le client d'essai qui la dicte (`dictee`). `alloc` | oui |
-| `silex/` | ce qui tourne sur Silex, dans un espace de travail à part (il dépend de Quartz et de Basalte) : `opaled`, le service de rendu, `opale-presente`, le détenteur de l'écran du banc, et `opale-memoire`, les accès à une mémoire partagée et le tas qui s'efface, essayés sur l'hôte et sous Miri. `unsafe` seulement dans `opale-memoire`, `opaled/src/partage.rs` et aux points d'entrée | cible nue |
+| `silex/` | ce qui tourne sur Silex, dans un espace de travail à part (il dépend de Quartz et de Basalte) : `opaled`, le service de rendu, `opale-presente`, le détenteur de l'écran du banc, et `opale-memoire`, les accès à une mémoire partagée, la peinture dans une mémoire prêtée et le tas qui s'efface, essayés sur l'hôte et sous Miri. `unsafe` seulement dans `opale-memoire`, `opaled/src/partage.rs`, `presente/src/partage.rs` (la projection de la mémoire prêtée) et aux points d'entrée | cible nue |
 | `outils/opale-banc` | banc de l'hôte : protocole vtest, session Venus, premier triangle. `std` et `libc` ; le seul `unsafe` du dépôt, dans son module `sys` | non |
 | `outils/opale-essai` | scènes au hasard et composition de référence, communes aux essais d'`opale-rendu` et au banc. Hôte, dépendance d'essai | non |
 | `outils/opale-gen` | générateur d'`opale-vk` : lecteur XML minimal, registre, émission. Hôte, aucune dépendance | non |
@@ -111,7 +112,7 @@ cargo run -p opale-gen
 lit `tiers/venus/vk.xml`, `VK_EXT_command_serialization.xml`,
 `VK_MESA_venus_protocol.xml` et la liste blanche
 `outils/opale-gen/liste-blanche.txt`, et écrit
-`crates/opale-vk/src/genere.rs` : les commandes de la liste (63
+`crates/opale-vk/src/genere.rs` : les commandes de la liste (64
 aujourd'hui, sur 453 : celles qu'Opale emploie, chacune avec son flux de
 référence), les structures qu'elles atteignent, leurs
 énumérés (cœur 1.0 et 1.1), et les seules structures admises dans une chaîne
@@ -145,8 +146,8 @@ celui de l'invité, comme chez le pilote de référence.
 
 ### Flux de référence
 
-`crates/opale-vk/tests/reference.rs` compare l'encodage de **chacune des 63
-commandes** de la liste blanche (65 flux, deux commandes ayant une variante),
+`crates/opale-vk/tests/reference.rs` compare l'encodage de **chacune des 64
+commandes** de la liste blanche (66 flux, deux commandes ayant une variante),
 octet par octet, à `tests/reference/vecteurs.txt` : ce que produisent, pour
 les mêmes valeurs, les encodeurs C que le générateur de référence
 (`vn_protocol.py` de venus-protocol, à la révision épinglée) écrit pour le
@@ -1090,6 +1091,13 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   d'une copie, `opaled` regarde l'heure et le client : passé trois secondes, ou
   client mort, il s'arrête et finit la séance ; la bande commencée va à son
   terme, bornée par l'échéance de la carte.
+- **Peindre soi-même** (`OP_SHARE`, `OP_DAMAGE`, `OP_UNSHARE`) : deux tampons dans
+  une mémoire de la carte, prêtés au client. La carte copie les zones dites dans
+  l'image privée de la surface, et ne dessine que celle-ci : écrire pendant la
+  copie ne gâte que sa propre surface, jusqu'à la prochaine zone dite. Ni les
+  surfaces du système, ni les protégées. La mémoire est reprise par le noyau,
+  confirmée, puis effacée par la carte avant de resservir ; le client n'y écrit
+  que par `opale_memoire::Pretee`, qui survit à la reprise.
 - **Tout oublier** (`OP_WIPE`, `Coffre::oublier`) : une seule fonction, qui
   parcourt tout ce qui peut porter un pixel confié, même si quelque chose
   refuse. Les sorties sont reprises au pilote, qui refuse alors de les
@@ -1111,10 +1119,12 @@ quartz-gpud ── copie par la carte ──▶ son image cachée ── bascule
   tampons de commandes, ses caches, ses propres copies, la mémoire de carte
   qu'il réemploie : Opale recouvre ses images, elle ne voit pas les pages) ;
   la pile et les registres d'`opaled`, où passent un bloc de lecture et des
-  couleurs ; une séance **finie autrement** (fermée, muette, remplacée, moteur
-  mort) : images, échange, anneau et sorties sont rendus à l'hôte sans être
-  recouverts, et le noyau remet à zéro les pages qu'il redonne ; l'image déjà à l'écran, qui y reste jusqu'à ce que son détenteur
-  présente autre chose.
+  couleurs ; une séance **finie sans qu'on le demande** (muette, remplacée,
+  moteur mort) : images, échange, anneau et sorties sont rendus à l'hôte sans
+  être recouverts, et le noyau remet à zéro les pages qu'il redonne ; l'image
+  déjà à l'écran, qui y reste jusqu'à ce que son détenteur présente autre chose.
+  Fermer (`OP_CLOSE`) efface d'abord comme « tout oublier », et son issue dit si
+  tout l'a été.
 - **Une issue se relit** jusqu'à la demande suivante, un refus immédiat ne
   l'efface pas : qui a cessé de l'attendre ne la perd pas.
 - L'écran, son relais, l'échange et les deux sorties tiennent 24 223 Kio en
@@ -1185,11 +1195,22 @@ QUARTZ_OPALE_REFERENCE=<opale>/target/opale-banc/premiere-1280x800.ppm \
   de plus, l'écran passe à l'image neutre puis à l'image 2D, comparées au pixel.
 - `silex/essais/mesure.py` (2026-12-26, binaires `OPALE_ESSAI=mesure`) : ce que
   coûtent, vus du bureau, une copie, un dessin et une présentation, en
-  1360 × 768 et 3840 × 2160. Il ne juge rien ; ses chiffres sont dans
-  `CHANGELOG.md` (0.13.3).
+  1360 × 768 et 3840 × 2160, par copie et en partagé, morceau par morceau puis
+  d'un bout à l'autre sur la même scène. Aucun seuil ; trois images sont jugées
+  au pixel (après la copie, après le partage, après des tampons redemandés),
+  sauf avec `MESURE_SANS_RELECTURE=1`, qui ôte la relecture de l'écran par
+  l'hôte. Chiffres dans `CHANGELOG.md` (0.13.3, 0.14.0).
+- `silex/essais/partage.py` (2026-12-27, binaires `OPALE_ESSAI=mort`, Quartz
+  0.42.0) : un client hostile d'une surface partagée (zones et tampons faux,
+  surface protégée, mémoire confiée plus loin, rafale de zones, écriture pendant
+  la copie avec l'image suivante jugée au pixel, tampons rendus puis écrits et
+  redemandés 48 fois, trop de partages), puis la mort du moteur pendant qu'il
+  peint : il vit.
 
 ### Ce qui ne l'est pas
 
+- Qu'une écriture du client soit tombée à l'instant même où la carte copie : l'essai
+  vise ce moment sans le voir.
 - Une mémoire reprise **pendant** la lecture elle-même, et le moteur relancé
   ensuite par `init`, ne sont pas joués.
 

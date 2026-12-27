@@ -6,6 +6,7 @@
 //! | la mémoire de transfert, au client | [`Transfert`], et l'inventaire des projections non retirées | déprojetée, le noyau disant chaque page traitée |
 //! | la scène, les surfaces | [`Confiee`] | vidées ; la carte recouvre ses images |
 //! | l'échange, l'écran, le relais, les sorties, les commandes | la carte ([`Carte::wipe`]) | recouverts, barrière reçue |
+//! | les mémoires partagées, au client | la carte ([`Carte::wipe`]) | reprises par le pilote, puis mises à zéro par la carte |
 //! | les images dehors | [`Remises`] | sorties reprises au pilote |
 //! | les copies de passage | le tas | mis à zéro par le tas lui-même, en rendant chaque bloc |
 //!
@@ -19,7 +20,7 @@
 //! Le reste d'une séance est ici aussi, hors de ce qui touche le noyau : ce
 //! qui se refuse aussitôt, et l'issue qui se relit.
 
-use opale_rendu::Carte;
+use opale_rendu::{Carte, TAMPONS};
 
 use crate::confiee::{Budget, Confiee, Echec, Lecture};
 use crate::image::{
@@ -103,6 +104,8 @@ impl Suite {
 pub enum Accueil {
     /// Cette réponse, et rien d'autre : l'issue d'avant se relit encore.
     Repondre(Mots),
+    /// Cette réponse, et la poignée de cette ressource : dite une seule fois.
+    Joindre(Mots, u32),
     /// Prise : répondre « en cours », puis la faire.
     Prendre(Travail),
 }
@@ -157,6 +160,9 @@ pub struct Coffre<T> {
     transfert: Option<T>,
     /// L'issue de la dernière demande prise : elle se relit.
     issue: Mots,
+    /// La mémoire partagée dont la poignée part avec la prochaine lecture de
+    /// l'issue.
+    joindre: Option<u32>,
     /// Octets que la carte peut tenir : ce que l'ouverture a pris, et les
     /// surfaces.
     plafond: u64,
@@ -172,6 +178,7 @@ impl<T: Transfert> Coffre<T> {
             remises: Remises::new(outputs),
             transfert: None,
             issue: [STATUS_OK, budget.surfaces, budget.surface, limits],
+            joindre: None,
             plafond: tenus.saturating_add(budget.surfaces),
         }
     }
@@ -198,7 +205,18 @@ impl<T: Transfert> Coffre<T> {
             return refused(image::faute(label, words, true));
         }
         if image::result(label, words, handles) {
-            return Accueil::Repondre(self.issue);
+            return match self.joindre.take() {
+                Some(resource) => Accueil::Joindre(self.issue, resource),
+                None => Accueil::Repondre(self.issue),
+            };
+        }
+        if let Some(said) = image::abime(label, words, handles) {
+            let taken =
+                said.and_then(|(number, tampon, zone)| self.confiee.repeint(number, tampon, zone));
+            return match taken {
+                Ok(()) => Accueil::Repondre([STATUS_OK, 0, 0, 0]),
+                Err(motif) => refused(motif),
+            };
         }
         if let Some(asks) = image::demande(label, words, handles) {
             let lent = self.transfert.as_ref().map(Lecture::bytes);
@@ -237,6 +255,7 @@ impl<T: Transfert> Coffre<T> {
         asks: &Demande,
         emprunter: impl FnOnce(u64) -> Option<T>,
     ) -> Suite {
+        self.joindre = None;
         let source = self.transfert.as_ref();
         let mut late = false;
         let mut budget = false;
@@ -253,10 +272,23 @@ impl<T: Transfert> Coffre<T> {
                 number,
                 owner,
                 size,
+                protegee,
             } => {
                 budget = true;
                 let carte = chevalet.carte();
-                self.confiee.create(carte, (number, owner), size)
+                self.confiee.create(carte, (number, owner), size, protegee)
+            }
+            Demande::Partager(number) => match self.confiee.share(chevalet.carte(), number) {
+                Ok(place) => {
+                    self.joindre = Some(place.resource);
+                    let form = image::pair(place.stride, TAMPONS);
+                    return Suite::Issue([STATUS_OK, place.bytes(), form, place.step]);
+                }
+                Err(error) => Err(error),
+            },
+            Demande::Departager(number) => {
+                budget = true;
+                self.confiee.unshare(chevalet.carte(), number)
             }
             Demande::Forget(number) => {
                 budget = true;
@@ -319,6 +351,7 @@ impl<T: Transfert> Coffre<T> {
         veille: &mut impl Veille,
         resource: Option<u32>,
     ) -> Suite {
+        self.joindre = None;
         if resource.is_some_and(|resource| !chevalet.reprendre(resource)) {
             return Suite::Finie(RESTE_SORTIE);
         }
@@ -358,6 +391,7 @@ impl<T: Transfert> Coffre<T> {
                 transfert: None,
                 // Jusqu'à la vraie, une issue qui ne promet rien.
                 issue: Suite::Finie(RESTE_CARTE).mots(),
+                joindre: None,
                 plafond: self.plafond,
             },
         );
@@ -378,9 +412,23 @@ impl<T: Transfert> Coffre<T> {
         }
     }
 
+    /// La fermeture que demande le client (`OP_CLOSE`) : tout est oublié et
+    /// effacé comme par [`Coffre::oublier`], avant que le contexte soit
+    /// détruit. Une issue bonne le dit fait ; toute autre dit ce qui reste. La
+    /// séance finit dans tous les cas.
+    pub fn clore(&mut self, chevalet: &mut impl Chevalet) -> Suite {
+        match self.oublier(chevalet) {
+            // Il n'y aura plus d'image : que leur compte soit épuisé n'y fait
+            // rien.
+            Suite::Issue(_) | Suite::Finie(RESTE_GENERATION) => fait(0),
+            reste @ Suite::Finie(_) => reste,
+        }
+    }
+
     /// La séance finit : retire la projection du client. Vrai si plus rien
     /// n'en est projeté. Ce que tient la carte part avec son contexte, sans
-    /// être recouvert.
+    /// être recouvert : seuls [`Coffre::oublier`] et [`Coffre::clore`]
+    /// effacent à coup sûr.
     #[must_use]
     pub fn fermer(&mut self, chevalet: &mut impl Chevalet) -> bool {
         self.transfert.take().is_none_or(Transfert::retirer) && chevalet.purger()

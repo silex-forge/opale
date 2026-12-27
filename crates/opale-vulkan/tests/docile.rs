@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use opale_rendu::{Carte, CarteError, RenduError, Tirage, render};
+use opale_rendu::{Abime, Carte, CarteError, Partagee, RenduError, Tirage, render};
 use opale_scene::{Content, Layer, LayerId, Material, Rect, Scene, SurfaceId};
 use opale_vk::*;
 use opale_vulkan::{CarteVulkan, Cause};
@@ -1997,6 +1997,111 @@ fn a_forgotten_surface_is_covered_before_it_is_destroyed() {
     );
 }
 
+/// Le rang des commandes de cette sorte, depuis `since`.
+fn ranks(carte: &mut CarteVulkan<&mut Docile>, kind: i32, since: usize) -> Vec<usize> {
+    let log = &carte.transport().log;
+    (since..log.len())
+        .filter(|at| word(&log[*at], 0) == kind.cast_unsigned())
+        .collect()
+}
+
+/// Oubliée pendant que la carte s'en sert, une surface est recouverte aussi, et
+/// la mémoire où son client la peignait : après le travail en cours, avant
+/// d'être détruites.
+#[test]
+fn a_surface_forgotten_while_in_use_is_covered_before_it_is_destroyed() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    shared(&mut carte);
+    carte.upload(sid(2), 16, 8, &[7; 128]).unwrap();
+    let whole = Rect::new(0, 0, 8, 8);
+    carte.begin(whole, 0).unwrap();
+    let since = carte.transport().log.len();
+    carte.forget(sid(1));
+    carte.forget(sid(2));
+    carte.end().unwrap();
+    carte.present().unwrap();
+    assert!(carte.sound());
+    let zones: Vec<Rect> = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT, since)
+        .iter()
+        .map(|cover| filled(cover).1)
+        .collect();
+    assert_eq!(zones.len(), 2);
+    assert!(zones.contains(&whole) && zones.contains(&Rect::new(0, 0, 16, 8)));
+    let covers = ranks(
+        &mut carte,
+        VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT,
+        since,
+    );
+    let zeros = ranks(&mut carte, VK_COMMAND_TYPE_vkCmdFillBuffer_EXT, since);
+    let submits = ranks(&mut carte, VK_COMMAND_TYPE_vkQueueSubmit_EXT, since);
+    let images = ranks(&mut carte, VK_COMMAND_TYPE_vkDestroyImage_EXT, since);
+    let buffers = ranks(&mut carte, VK_COMMAND_TYPE_vkDestroyBuffer_EXT, since);
+    assert_eq!((submits.len(), images.len(), buffers.len()), (2, 2, 1));
+    assert_eq!(zeros.len(), 1);
+    // L'image du bureau part d'abord ; puis tout est recouvert d'un seul
+    // travail, et détruit une fois celui-ci fini.
+    assert!(
+        covers
+            .iter()
+            .chain(&zeros)
+            .all(|at| (submits[0]..submits[1]).contains(at))
+    );
+    assert!(images.iter().chain(&buffers).all(|at| *at > submits[1]));
+    let mapped = carte.transport().mapped.clone();
+    assert!(mapped.iter().all(|m| !m.borrow().contains(&7)));
+    carte.close().unwrap();
+}
+
+/// Tant que l'hôte refuse de la recouvrir, une surface oubliée n'est pas
+/// détruite et la carte ne sert plus ; dès qu'il accepte, elle l'est dans
+/// l'ordre, une fois.
+#[test]
+fn a_surface_never_covered_is_never_destroyed() {
+    for busy in [false, true] {
+        for rank in 0..64 {
+            let mut host = Docile::new();
+            let mut carte = open(&mut host);
+            carte.upload(sid(1), 8, 8, &[7; 64]).unwrap();
+            if busy {
+                carte.begin(Rect::new(0, 0, 8, 8), 0).unwrap();
+            }
+            let since = carte.transport().log.len();
+            arm(&mut carte, rank);
+            carte.forget(sid(1));
+            if busy {
+                let _ = carte.end().and_then(|()| carte.present());
+            }
+            disarm(&mut carte);
+            let refused = !carte.sound();
+            if refused {
+                let done = ranks(&mut carte, VK_COMMAND_TYPE_vkDestroyImage_EXT, since);
+                assert_eq!(done, [], "{busy} {rank}");
+            }
+            // La suite s'en remet.
+            carte.blank(sid(2), 4, 4).unwrap();
+            let gone = ranks(&mut carte, VK_COMMAND_TYPE_vkDestroyImage_EXT, since);
+            assert_eq!(gone.len(), 1, "{busy} {rank}");
+            let covered = carte
+                .transport()
+                .of(VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT, since)
+                .iter()
+                .any(|cover| filled(cover).1 == Rect::new(0, 0, 8, 8));
+            assert!(covered, "{busy} {rank}");
+            let submits = ranks(&mut carte, VK_COMMAND_TYPE_vkQueueSubmit_EXT, since);
+            assert!(submits.iter().any(|at| *at < gone[0]), "{busy} {rank}");
+            carte.close().unwrap();
+            if !refused {
+                assert!(rank > 3, "{busy} {rank}");
+                break;
+            }
+            assert!(rank < 63, "échoue sans fin");
+        }
+    }
+}
+
 /// Un oubli que l'hôte refuse se voit : la surface n'est pas dite recouverte.
 #[test]
 fn a_forget_refused_leaves_the_card_unsound() {
@@ -2041,4 +2146,420 @@ fn a_wipe_refused_anywhere_is_not_said_done() {
         }
     }
     panic!("l'effacement échoue sans fin");
+}
+
+/// Une surface de 8 × 8 et sa mémoire partagée.
+fn shared(carte: &mut CarteVulkan<&mut Docile>) -> Partagee {
+    carte.blank(sid(1), 8, 8).unwrap();
+    carte.share(sid(1)).unwrap()
+}
+
+fn abime(tampon: u32, zone: Rect) -> Abime {
+    Abime {
+        surface: sid(1),
+        tampon,
+        zone,
+    }
+}
+
+/// La mémoire prêtée est neuve, à zéro avant d'être vue, et comptée.
+#[test]
+fn a_shared_memory_is_cleared_then_lent_and_counted() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.blank(sid(1), 8, 8).unwrap();
+    let (before, since) = (carte.used(), carte.transport().log.len());
+    let place = carte.share(sid(1)).unwrap();
+    assert_eq!((place.stride, place.step), (64, 4096));
+    let lent = carte.transport().lent.clone();
+    assert_eq!(lent.len(), 1);
+    assert_eq!((lent[0].0, lent[0].2), (place.resource, 8192));
+    let fills = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdFillBuffer_EXT, since);
+    assert_eq!(fills.len(), 1);
+    let fill: Vec<u32> = (6..11).map(|i| word(fills[0], i)).collect();
+    assert_eq!(fill, [0, 0, 8192, 0, 0], "tout, à zéro");
+    // Ces zéros sont visibles de l'hôte (0x2000 lire, 0x4000 écrire) avant que
+    // la mémoire soit prêtée : la fin du travail seule ne le garantit pas.
+    let barriers = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT, since);
+    let words = |b: &[u8]| -> Vec<u32> { (0..b.len() / 4).map(|i| word(b, i)).collect() };
+    let seen = barriers
+        .iter()
+        .filter(|b| words(b).windows(2).any(|w| w == [0x1000, 0x6000]));
+    assert_eq!(seen.count(), 1, "zéros prêtés sans barrière");
+    assert_eq!(carte.used(), before + 8192);
+    assert_eq!(carte.share(sid(1)), Err(CarteError::Sequence));
+    assert_eq!(carte.share(sid(2)), Err(CarteError::UnknownSurface));
+    carte.blank(SurfaceId::system(2), 8, 8).unwrap();
+    assert_eq!(
+        carte.share(SurfaceId::system(2)),
+        Err(CarteError::UnknownSurface)
+    );
+    assert!(carte.sound());
+    carte.close().unwrap();
+    assert!(host.lent.is_empty(), "reprise à la fermeture");
+}
+
+/// Les zones prises partent avec l'image qui suit : aucun aller-retour de
+/// plus, et chacune vient de son tampon, à sa place.
+#[test]
+fn painted_zones_travel_with_the_next_image() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    let place = shared(&mut carte);
+    let trips = |carte: &mut CarteVulkan<&mut Docile>, zones: &[Abime]| {
+        let before = carte.transport().trips;
+        carte.absorb(zones, false).unwrap();
+        carte.begin(Rect::new(0, 0, 32, 32), 0).unwrap();
+        carte.end().unwrap();
+        carte.present().unwrap();
+        carte.transport().trips - before
+    };
+    let bare = trips(&mut carte, &[]);
+    let since = carte.transport().log.len();
+    let zones = [
+        abime(0, Rect::new(2, 3, 4, 2)),
+        abime(1, Rect::new(0, 0, 8, 8)),
+    ];
+    assert_eq!(trips(&mut carte, &zones), bare);
+    let of = |carte: &mut CarteVulkan<&mut Docile>, kind| -> Vec<Vec<u8>> {
+        let found = carte.transport().of(kind, since);
+        found.into_iter().map(<[u8]>::to_vec).collect()
+    };
+    let copies = of(&mut carte, VK_COMMAND_TYPE_vkCmdCopyBufferToImage_EXT);
+    let taken: Vec<[u32; 9]> = copies
+        .iter()
+        .map(|c| {
+            let last = c.len() / 4;
+            // Décalage, pas et hauteur, puis l'origine et l'étendue.
+            [14, 13, 12, 6, 5, 4, 3, 2, 1].map(|i| word(c, last - i))
+        })
+        .collect();
+    let second = u32::try_from(place.step).unwrap();
+    assert_eq!(
+        taken,
+        [
+            [3 * 64 + 8, 0, 16, 2, 3, 0, 4, 2, 1],
+            [second, 0, 16, 0, 0, 0, 8, 8, 1]
+        ]
+    );
+    // L'image garde le reste : de la lecture à la copie, et retour.
+    let barriers = of(&mut carte, VK_COMMAND_TYPE_vkCmdPipelineBarrier_EXT);
+    assert_eq!(layouts(&barriers[0]), (5, 7));
+    assert_eq!(layouts(&barriers[1]), (7, 5));
+    assert_eq!(of(&mut carte, VK_COMMAND_TYPE_vkQueueSubmit_EXT).len(), 1);
+    carte.close().unwrap();
+}
+
+/// Sans image à suivre, la copie est finie au retour.
+#[test]
+fn a_zone_taken_alone_is_done_when_said() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    shared(&mut carte);
+    let since = carte.transport().log.len();
+    carte
+        .absorb(&[abime(0, Rect::new(0, 0, 8, 8))], true)
+        .unwrap();
+    assert!(!carte.transport().running && !carte.transport().recording);
+    let submits = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkQueueSubmit_EXT, since);
+    assert_eq!(submits.len(), 1);
+}
+
+#[test]
+fn a_zone_that_is_not_the_client_s_is_refused_without_a_command() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    shared(&mut carte);
+    carte.blank(sid(2), 8, 8).unwrap();
+    let whole = Rect::new(0, 0, 8, 8);
+    let other = Abime {
+        surface: sid(2),
+        ..abime(0, whole)
+    };
+    let since = carte.transport().log.len();
+    for (bad, why) in [
+        (abime(2, whole), CarteError::Bounds),
+        (abime(0, Rect::new(1, 0, 8, 1)), CarteError::Bounds),
+        (abime(0, Rect::new(0, -1, 1, 2)), CarteError::Bounds),
+        (abime(0, Rect::new(0, 0, 1, 0)), CarteError::Bounds),
+        (other, CarteError::UnknownSurface),
+    ] {
+        assert_eq!(carte.absorb(&[abime(0, whole), bad], true), Err(why));
+    }
+    assert_eq!(carte.transport().log.len(), since);
+    carte.begin(whole, 0).unwrap();
+    assert_eq!(
+        carte.absorb(&[abime(0, whole)], true),
+        Err(CarteError::Sequence)
+    );
+}
+
+/// Oubliée ou effacée : reprise à son client (l'hôte d'essai le juge avant
+/// tout effacement), mise à zéro, puis détruite, et rendue au budget.
+#[test]
+fn a_shared_memory_is_taken_back_cleared_and_destroyed() {
+    for wipe in [false, true] {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        let before = carte.used();
+        shared(&mut carte);
+        let since = carte.transport().log.len();
+        if wipe {
+            carte.wipe().unwrap();
+        } else {
+            carte.forget(sid(1));
+        }
+        assert!(carte.sound() && carte.transport().lent.is_empty());
+        assert_eq!(carte.used(), before);
+        let count =
+            |carte: &mut CarteVulkan<&mut Docile>, kind| carte.transport().of(kind, since).len();
+        assert_eq!(count(&mut carte, VK_COMMAND_TYPE_vkCmdFillBuffer_EXT), 1);
+        assert_eq!(count(&mut carte, VK_COMMAND_TYPE_vkDestroyBuffer_EXT), 1);
+        assert_eq!(count(&mut carte, VK_COMMAND_TYPE_vkFreeMemory_EXT), 2);
+        carte.close().unwrap();
+    }
+}
+
+/// Rendue par son client : reprise, mise à zéro, détruite ; l'image reste.
+#[test]
+fn a_shared_memory_given_back_is_cleared_and_destroyed_alone() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.blank(sid(1), 8, 8).unwrap();
+    assert_eq!(carte.unshare(sid(1)), Err(CarteError::UnknownSurface));
+    let before = carte.used();
+    carte.share(sid(1)).unwrap();
+    let since = carte.transport().log.len();
+    carte.begin(Rect::new(0, 0, 8, 8), 0).unwrap();
+    assert_eq!(carte.unshare(sid(1)), Err(CarteError::Sequence));
+    carte.end().unwrap();
+    carte.present().unwrap();
+    carte.unshare(sid(1)).unwrap();
+    assert!(carte.sound() && carte.transport().lent.is_empty());
+    assert_eq!(
+        (carte.used(), carte.surface(sid(1))),
+        (before, Some((8, 8)))
+    );
+    for (kind, count) in [
+        (VK_COMMAND_TYPE_vkCmdFillBuffer_EXT, 1),
+        (VK_COMMAND_TYPE_vkDestroyBuffer_EXT, 1),
+        (VK_COMMAND_TYPE_vkFreeMemory_EXT, 1),
+    ] {
+        assert_eq!(carte.transport().of(kind, since).len(), count);
+    }
+    carte.share(sid(1)).unwrap();
+    // Pas reprise : la carte est perdue, plus rien n'est demandé.
+    carte.transport().recall_answer = Err(opale_vulkan::TransportError::Refused);
+    let since = carte.transport().log.len();
+    assert!(carte.unshare(sid(1)).is_err() && carte.lost());
+    carte.close().unwrap();
+    assert_eq!(host.log.len(), since);
+}
+
+/// Un échec en route : rien ne reste chez l'hôte une fois la carte fermée, et
+/// la mémoire n'est jamais comptée deux fois.
+#[test]
+fn a_give_back_that_fails_anywhere_leaves_nothing_behind() {
+    for rank in 0..64 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.blank(sid(1), 8, 8).unwrap();
+        let before = carte.used();
+        carte.share(sid(1)).unwrap();
+        arm(&mut carte, rank);
+        carte.transport().panne = Panne::Vk(-2);
+        let refused = carte.unshare(sid(1)).is_err();
+        disarm(&mut carte);
+        assert!(!carte.lost() && carte.transport().lent.is_empty());
+        let _ = carte.blank(sid(2), 4, 4);
+        carte.forget(sid(2));
+        assert_eq!(carte.used(), before, "rang {rank}");
+        carte.close().unwrap();
+        let count = |kind| host.of(kind, 0).len();
+        assert_eq!(
+            count(VK_COMMAND_TYPE_vkCreateBuffer_EXT),
+            count(VK_COMMAND_TYPE_vkDestroyBuffer_EXT),
+            "rang {rank}"
+        );
+        if !refused {
+            assert!(rank > 2, "rang {rank}");
+            return;
+        }
+    }
+    panic!("échoue sans fin");
+}
+
+/// Tant que la carte refuse de l'effacer, une mémoire rendue n'est ni détruite ni
+/// décomptée, même à la fermeture ; dès qu'elle accepte, elle est effacée, puis
+/// détruite, une fois.
+#[test]
+fn a_memory_given_back_is_never_destroyed_before_it_is_erased() {
+    for closing in [false, true] {
+        for rank in 0..64 {
+            let mut host = Docile::new();
+            let mut carte = open(&mut host);
+            shared(&mut carte);
+            let held = carte.used();
+            let since = carte.transport().log.len();
+            arm(&mut carte, rank);
+            let refused = carte.unshare(sid(1)).is_err();
+            if !refused {
+                assert!(rank > 2, "rang {rank}");
+                break;
+            }
+            assert!(!carte.sound() && !carte.lost());
+            // Une seconde fois, au premier résultat de la suite.
+            arm(&mut carte, 0);
+            if closing {
+                assert!(carte.close().is_err());
+                assert_eq!(host.of(VK_COMMAND_TYPE_vkDestroyBuffer_EXT, since).len(), 0);
+                assert_eq!(host.of(VK_COMMAND_TYPE_vkFreeMemory_EXT, since).len(), 0);
+                continue;
+            }
+            assert!(carte.blank(sid(2), 4, 4).is_err());
+            for kind in [
+                VK_COMMAND_TYPE_vkDestroyBuffer_EXT,
+                VK_COMMAND_TYPE_vkFreeMemory_EXT,
+            ] {
+                assert_eq!(ranks(&mut carte, kind, since), [], "rang {rank}");
+            }
+            assert_eq!(carte.used(), held, "rang {rank}");
+            disarm(&mut carte);
+            carte.blank(sid(2), 4, 4).unwrap();
+            let gone = ranks(&mut carte, VK_COMMAND_TYPE_vkDestroyBuffer_EXT, since);
+            assert_eq!(gone.len(), 1, "rang {rank}");
+            // Le dernier effacement, puis son travail, puis la destruction.
+            let zeros = ranks(&mut carte, VK_COMMAND_TYPE_vkCmdFillBuffer_EXT, since);
+            let last = *zeros.last().unwrap();
+            let submits = ranks(&mut carte, VK_COMMAND_TYPE_vkQueueSubmit_EXT, since);
+            assert!(submits.iter().any(|at| last < *at && *at < gone[0]));
+            carte.close().unwrap();
+            assert!(rank < 63, "échoue sans fin");
+        }
+    }
+}
+
+/// Une reprise refusée : la carte est perdue, rien n'est effacé ni détruit.
+#[test]
+fn a_memory_the_driver_does_not_take_back_loses_the_card() {
+    for wipe in [false, true] {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        shared(&mut carte);
+        carte.transport().recall_answer = Err(opale_vulkan::TransportError::Refused);
+        let since = carte.transport().log.len();
+        if wipe {
+            assert!(carte.wipe().is_err());
+        } else {
+            carte.forget(sid(1));
+        }
+        assert!(carte.lost() && !carte.sound());
+        carte.close().unwrap();
+        assert_eq!(host.log.len(), since);
+        assert_eq!(host.after_timeout, 0);
+    }
+}
+
+/// Oubliée pendant une image que la carte dessine encore : reprise aussitôt,
+/// détruite seulement après.
+#[test]
+fn a_shared_surface_forgotten_during_an_image_is_destroyed_afterwards() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    shared(&mut carte);
+    let whole = Rect::new(0, 0, 8, 8);
+    carte.absorb(&[abime(0, whole)], false).unwrap();
+    carte.begin(whole, 0).unwrap();
+    let since = carte.transport().log.len();
+    carte.forget(sid(1));
+    assert!(carte.transport().lent.is_empty());
+    assert_eq!(carte.transport().log.len(), since);
+    carte.end().unwrap();
+    carte.present().unwrap();
+    let freed = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkDestroyBuffer_EXT, since);
+    assert_eq!(freed.len(), 1);
+    carte.close().unwrap();
+}
+
+/// Refusé où que ce soit, le partage laisse la surface telle quelle, rien chez
+/// l'hôte, et la carte sert encore.
+#[test]
+fn a_share_refused_anywhere_leaves_the_surface() {
+    for rank in 0..64 {
+        let mut host = Docile::new();
+        let mut carte = open(&mut host);
+        carte.blank(sid(1), 8, 8).unwrap();
+        let before = carte.used();
+        carte.transport().panne = Panne::Vk(-2);
+        arm(&mut carte, rank);
+        carte.transport().panne = Panne::Vk(-2);
+        let refused = carte.share(sid(1)).is_err();
+        disarm(&mut carte);
+        assert!(!carte.lost(), "rang {rank}");
+        if !refused {
+            assert!(rank > 5, "rang {rank}");
+            return;
+        }
+        assert_eq!(
+            (carte.used(), carte.surface(sid(1))),
+            (before, Some((8, 8)))
+        );
+        carte.share(sid(1)).unwrap();
+        carte.close().unwrap();
+        let count = |kind| host.of(kind, 0).len();
+        assert_eq!(
+            count(VK_COMMAND_TYPE_vkCreateBuffer_EXT),
+            count(VK_COMMAND_TYPE_vkDestroyBuffer_EXT),
+            "rang {rank}"
+        );
+    }
+    panic!("le partage échoue sans fin");
+}
+
+/// Le pilote n'en veut pas : c'est un budget épuisé, et tout est rendu.
+#[test]
+fn a_share_the_driver_refuses_gives_everything_back() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    carte.blank(sid(1), 8, 8).unwrap();
+    let before = carte.used();
+    carte.transport().lend_answer = Err(opale_vulkan::TransportError::Refused);
+    let since = carte.transport().log.len();
+    assert_eq!(carte.share(sid(1)), Err(CarteError::Budget));
+    let freed = carte
+        .transport()
+        .of(VK_COMMAND_TYPE_vkFreeMemory_EXT, since);
+    assert_eq!(freed.len(), 1);
+    assert!(carte.sound());
+    assert_eq!(carte.used(), before);
+    // Sans réponse, l'hôte n'est plus connu.
+    carte.transport().lend_answer = Err(opale_vulkan::TransportError::Timeout);
+    assert_eq!(carte.share(sid(1)), Err(CarteError::Device));
+    assert!(carte.lost());
+}
+
+/// Une surface d'une autre taille prend la place de l'ancienne, dont la
+/// mémoire est reprise.
+#[test]
+fn a_replaced_surface_loses_its_shared_memory() {
+    let mut host = Docile::new();
+    let mut carte = open(&mut host);
+    shared(&mut carte);
+    carte.blank(sid(1), 8, 8).unwrap();
+    assert_eq!(carte.transport().lent.len(), 1, "même taille : gardée");
+    carte.blank(sid(1), 4, 4).unwrap();
+    assert!(carte.transport().lent.is_empty());
+    assert_eq!(
+        carte.absorb(&[abime(0, Rect::new(0, 0, 1, 1))], true),
+        Err(CarteError::UnknownSurface)
+    );
+    carte.close().unwrap();
 }

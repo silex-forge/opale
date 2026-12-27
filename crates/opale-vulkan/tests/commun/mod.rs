@@ -178,6 +178,13 @@ pub struct Docile {
     /// des numéros distincts).
     pub exported: Vec<(u64, u64)>,
     pub same_resource: Option<u32>,
+    /// Les mémoires prêtées à un client, tant qu'elles ne sont pas reprises,
+    /// et ce que répondent le prêt et la reprise.
+    pub lent: Vec<(u32, u64, u64)>,
+    pub lend_answer: Result<(), TransportError>,
+    pub recall_answer: Result<(), TransportError>,
+    /// La mémoire de chaque tampon.
+    backed: Vec<(u64, u64)>,
     /// Passes de rendu : (poignée, garde le contenu, dépendance externe
     /// écriture de cible → lecture et écriture de cible).
     passes: Vec<(u64, bool, bool)>,
@@ -256,6 +263,10 @@ impl Docile {
             buffer_missing: 0,
             exported: Vec::new(),
             same_resource: None,
+            lent: Vec::new(),
+            lend_answer: Ok(()),
+            recall_answer: Ok(()),
+            backed: Vec::new(),
             passes: Vec::new(),
             pass: 0,
             framebuffer_pass: Vec::new(),
@@ -310,6 +321,11 @@ impl Docile {
                 .expect("passe de rendu inconnue")
         };
         dependency(a) == dependency(b)
+    }
+
+    /// Un client voit-il encore cette mémoire ?
+    fn sees(&self, memory: u64) -> bool {
+        self.lent.iter().any(|(_, m, _)| *m == memory)
     }
 
     /// L'appel armé est-il celui-ci ? Compte à rebours.
@@ -545,8 +561,31 @@ impl Docile {
                 }
                 created()
             }
-            VK_COMMAND_TYPE_vkBindImageMemory_EXT | VK_COMMAND_TYPE_vkBindBufferMemory_EXT => {
+            VK_COMMAND_TYPE_vkBindBufferMemory_EXT => {
+                self.backed.push((wide(16), wide(24)));
                 result(0)
+            }
+            VK_COMMAND_TYPE_vkBindImageMemory_EXT => result(0),
+            VK_COMMAND_TYPE_vkCmdFillBuffer_EXT => {
+                assert!(self.recording && !self.in_pass, "remplissage mal placé");
+                let memory = pair(&self.backed, wide(16)).expect("tampon sans mémoire");
+                assert!(
+                    !self.sees(memory),
+                    "mémoire effacée sous les yeux d'un client"
+                );
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkFreeMemory_EXT => {
+                assert!(
+                    !self.sees(wide(16)),
+                    "mémoire rendue sous les yeux d'un client"
+                );
+                assert!(!self.running, "mémoire rendue pendant le travail soumis");
+                Vec::new()
+            }
+            VK_COMMAND_TYPE_vkDestroyBuffer_EXT => {
+                assert!(!self.running, "tampon détruit pendant le travail soumis");
+                Vec::new()
             }
             VK_COMMAND_TYPE_vkBeginCommandBuffer_EXT => {
                 assert!(
@@ -840,6 +879,27 @@ impl Transport for Docile {
         let rank = u32::try_from(self.exported.len()).unwrap();
         Ok(self.same_resource.unwrap_or(0x100 + rank))
     }
+    fn lend(&mut self, memory: u64, size: u64) -> Result<u32, TransportError> {
+        self.calls += 1;
+        assert!(!self.running && !self.recording, "mémoire prêtée trop tôt");
+        self.lend_answer?;
+        let resource = 0x200 + self.calls;
+        self.lent.push((resource, memory, size));
+        Ok(resource)
+    }
+
+    fn recall(&mut self, resource: u32) -> Result<(), TransportError> {
+        self.calls += 1;
+        if self.timed_out {
+            self.after_timeout += 1;
+        }
+        self.recall_answer.inspect_err(|_| self.timed_out = true)?;
+        let held = self.lent.iter().position(|(r, _, _)| *r == resource);
+        self.lent
+            .remove(held.expect("mémoire reprise deux fois, ou jamais prêtée"));
+        Ok(())
+    }
+
     fn now(&mut self) -> u64 {
         self.clock
     }

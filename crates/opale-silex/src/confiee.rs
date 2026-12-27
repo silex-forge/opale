@@ -17,7 +17,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use opale_rendu::{Carte, CarteError, RenduError, SYSTEM_SURFACES, render};
+use opale_rendu::{Abime, Carte, CarteError, Partagee, RenduError, SYSTEM_SURFACES, render};
 use opale_scene::registre::{Bornes, ClientId, Registre, RegistreError};
 use opale_scene::{
     Content, Layer, LayerId, MAX_LAYERS, Material, Reach, Rect, Rejet, SYSTEM_LAYERS, Scene,
@@ -26,7 +26,7 @@ use opale_scene::{
 
 use crate::image::{
     Demande, MAX_SIDE, MOTIF_BUDGET, MOTIF_COUCHE, MOTIF_FORME, MOTIF_MONTREE, MOTIF_NUMERO,
-    MOTIF_PLACES, MOTIF_TAILLE, MOTIF_TRANSFERT, unzone,
+    MOTIF_PARTAGE, MOTIF_PLACES, MOTIF_PROTEGEE, MOTIF_TAILLE, MOTIF_TRANSFERT, unzone,
 };
 
 /// Le propriétaire « système ».
@@ -35,6 +35,10 @@ pub const SYSTEM: u32 = 0;
 pub const LAYER_BYTES: usize = 40;
 /// Pixels copiés à la fois : ce qu'`opaled` tient d'une surface.
 pub const BAND_PIXELS: u32 = 1 << 18;
+/// Surfaces partagées à la fois, au plus.
+pub const PARTAGES: usize = 16;
+/// Zones repeintes qui attendent l'image suivante, au plus.
+pub const ABIMES: usize = 64;
 
 /// Ce que la carte peut tenir pour un écran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +114,10 @@ struct Tenue {
     id: SurfaceId,
     owner: u32,
     size: (u32, u32),
+    /// Ne se partage jamais.
+    protegee: bool,
+    /// Peinte par l'appelant lui-même.
+    partagee: bool,
 }
 
 /// Une couche telle qu'elle est dite.
@@ -132,6 +140,8 @@ pub struct Confiee {
     registre: Registre,
     surfaces: BTreeMap<u32, Tenue>,
     layers: BTreeMap<u32, (u32, LayerId)>,
+    /// Les zones repeintes depuis la dernière image, dans l'ordre.
+    abimes: Vec<Abime>,
 }
 
 impl Confiee {
@@ -152,6 +162,7 @@ impl Confiee {
             }),
             surfaces: BTreeMap::new(),
             layers: BTreeMap::new(),
+            abimes: Vec::new(),
         }
     }
 
@@ -179,6 +190,23 @@ impl Confiee {
                     return Err(MOTIF_TAILLE);
                 }
             }
+            Demande::Departager(number) => {
+                if !held(number)?.partagee {
+                    return Err(MOTIF_PARTAGE);
+                }
+            }
+            Demande::Partager(number) => {
+                let held = held(number)?;
+                if held.protegee {
+                    return Err(MOTIF_PROTEGEE);
+                }
+                if held.partagee {
+                    return Err(MOTIF_PARTAGE);
+                }
+                if self.surfaces.values().filter(|s| s.partagee).count() >= PARTAGES {
+                    return Err(MOTIF_PLACES);
+                }
+            }
             Demande::Update {
                 number,
                 stride,
@@ -186,6 +214,9 @@ impl Confiee {
                 offset,
             } => {
                 let (held, zone) = (held(number)?, unzone(zone));
+                if held.partagee {
+                    return Err(MOTIF_PARTAGE);
+                }
                 if zone.is_empty() || !Rect::new(0, 0, held.size.0, held.size.1).contains(&zone) {
                     return Err(MOTIF_TAILLE);
                 }
@@ -223,7 +254,8 @@ impl Confiee {
         Ok(())
     }
 
-    /// Crée la surface `number`, transparente.
+    /// Crée la surface `number`, transparente ; `protegee`, ou du système, elle
+    /// ne se partagera jamais.
     ///
     /// # Errors
     ///
@@ -233,6 +265,7 @@ impl Confiee {
         carte: &mut impl Carte,
         (number, owner): (u32, u32),
         size: (u32, u32),
+        protegee: bool,
     ) -> Result<(), Echec> {
         self.juger(
             None,
@@ -240,6 +273,7 @@ impl Confiee {
                 number,
                 owner,
                 size,
+                protegee,
             },
         )
         .or_else(refus)?;
@@ -261,8 +295,100 @@ impl Confiee {
                 _ => Err(Echec::Carte),
             };
         }
-        self.surfaces.insert(number, Tenue { id, owner, size });
+        let held = Tenue {
+            id,
+            owner,
+            size,
+            protegee: protegee || owner == SYSTEM,
+            partagee: false,
+        };
+        self.surfaces.insert(number, held);
         Ok(())
+    }
+
+    /// Ouvre à l'appelant une mémoire où peindre la surface `number`. Un refus
+    /// la laisse comme elle était.
+    ///
+    /// # Errors
+    ///
+    /// [`Echec`].
+    pub fn share(&mut self, carte: &mut impl Carte, number: u32) -> Result<Partagee, Echec> {
+        self.juger(None, &Demande::Partager(number))
+            .or_else(refus)?;
+        let Some(held) = self.surfaces.get_mut(&number) else {
+            return refus(MOTIF_NUMERO);
+        };
+        match carte.share(held.id) {
+            Ok(place) => {
+                held.partagee = true;
+                Ok(place)
+            }
+            Err(CarteError::Budget | CarteError::Size | CarteError::UnknownSurface) => {
+                refus(MOTIF_BUDGET)
+            }
+            Err(_) => Err(Echec::Carte),
+        }
+    }
+
+    /// Reprend à l'appelant la mémoire où il peint la surface `number`. Les
+    /// zones déjà dites sont prises d'abord ; l'image reste, et se change de
+    /// nouveau par copie.
+    ///
+    /// # Errors
+    ///
+    /// [`Echec`].
+    pub fn unshare(&mut self, carte: &mut impl Carte, number: u32) -> Result<(), Echec> {
+        self.juger(None, &Demande::Departager(number))
+            .or_else(refus)?;
+        let Some(held) = self.surfaces.get_mut(&number) else {
+            return refus(MOTIF_NUMERO);
+        };
+        let id = held.id;
+        held.partagee = false;
+        let (said, others) = self.abimes.drain(..).partition(|abime| abime.surface == id);
+        self.abimes = others;
+        let said: Vec<Abime> = said;
+        let done = carte.absorb(&said, true).and_then(|()| carte.unshare(id));
+        done.map_err(|_| Echec::Carte)
+    }
+
+    /// L'appelant a repeint cette zone de la surface `number`, dans ce tampon :
+    /// elle sera prise au début de l'image suivante. Ne demande rien à la
+    /// carte.
+    ///
+    /// # Errors
+    ///
+    /// Le motif du refus, qui ne change rien.
+    pub fn repeint(&mut self, number: u32, tampon: u32, zone: Rect) -> Result<(), u64> {
+        let held = *self.surfaces.get(&number).ok_or(MOTIF_NUMERO)?;
+        if !held.partagee {
+            return Err(MOTIF_PARTAGE);
+        }
+        let abime = Abime {
+            surface: held.id,
+            tampon,
+            zone,
+        };
+        abime.judge(Some(held.size)).map_err(|_| MOTIF_TAILLE)?;
+        if self.abimes.len() >= ABIMES {
+            return Err(MOTIF_PLACES);
+        }
+        self.spoil(held.id, zone).map_err(|_| MOTIF_FORME)?;
+        self.abimes.push(abime);
+        Ok(())
+    }
+
+    /// Les couches qui montrent cette zone de cette surface sont à refaire.
+    fn spoil(&mut self, id: SurfaceId, zone: Rect) -> Result<(), SceneError> {
+        let shown = Content::Surface(id);
+        let layers = self.scene.layers().iter();
+        let showing: Vec<LayerId> = layers
+            .filter(|layer| layer.content == shown)
+            .map(|layer| layer.id)
+            .collect();
+        showing
+            .into_iter()
+            .try_for_each(|layer| self.scene.damage(layer, zone))
     }
 
     /// Copie une zone de la surface `number` depuis le transfert, ligne par
@@ -320,17 +446,7 @@ impl Confiee {
             done = done.saturating_add(height);
         }
         sent.map_err(|_| Echec::Carte)?;
-        let showing: Vec<LayerId> = self
-            .scene
-            .layers()
-            .iter()
-            .filter(|layer| layer.content == Content::Surface(held.id))
-            .map(|layer| layer.id)
-            .collect();
-        for id in showing {
-            self.scene.damage(id, zone).map_err(|_| Echec::Carte)?;
-        }
-        Ok(())
+        self.spoil(held.id, zone).map_err(|_| Echec::Carte)
     }
 
     /// Oublie la surface `number`, que la scène ne montre plus.
@@ -343,6 +459,7 @@ impl Confiee {
         let Some(held) = self.surfaces.remove(&number) else {
             return refus(MOTIF_NUMERO);
         };
+        self.abimes.retain(|abime| abime.surface != held.id);
         carte.forget(held.id);
         self.registre.close(ClientId(held.owner), number);
         Ok(())
@@ -504,7 +621,15 @@ impl Confiee {
             self.scene.refresh(missed);
         }
         let frame = self.scene.frame();
-        if frame.passes.is_empty() {
+        // Prises même si rien n'est à montrer : leurs tampons sont rendus avec
+        // l'issue de cette demande.
+        let still = frame.passes.is_empty();
+        let abimes = core::mem::take(&mut self.abimes);
+        if let Err(error) = carte.absorb(&abimes, still) {
+            carte.abandon();
+            return Err(error.into());
+        }
+        if still {
             return Ok(None);
         }
         render(carte, &frame)?;

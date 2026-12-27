@@ -1,5 +1,79 @@
 # Journal des versions d'Opale
 
+## 0.14.0 — 2026-12-27 · « Peindre soi-même »
+
+Sujet sensible (mémoire de la carte ouverte au bureau, faute de page rattrapée,
+effacement). À prendre avec Quartz 0.42.0 et Basalte 0.39.0. La copie marche
+comme avant ; un bureau qui ne demande rien de neuf ne voit aucun changement.
+
+Une image **d'un bout à l'autre** : du premier pixel que le bureau copie hors de
+sa mémoire à la réponse du pilote qui la montre. Des deux côtés la même scène (une
+couche opaque plein écran), la même zone et les mêmes pixels neufs à chaque image ;
+les composer n'est pas compté. Médianes de chacun des trois tours, en
+millisecondes, sous QEMU avec Venus, **sans relecture de l'écran par l'hôte**
+(voir plus bas) ; des ordres de grandeur, pas des seuils :
+
+| | copie | partagée |
+|---|---|---|
+| 3840 × 2160, tout l'écran change | 64 à 68 | 15 à 16 |
+| 3840 × 2160, une zone de 256 × 24 | 1,1 à 1,5 | 0,9 à 1,2 |
+| 1360 × 768, tout l'écran change | 9,7 à 10,1 | 2,8 à 2,9 |
+| 1360 × 768, une zone de 256 × 24 | 1,0 à 1,1 | 0,8 |
+
+Le gain est grand quand beaucoup change, faible pour une petite zone. En
+3840 × 2160, partager une surface plein écran prend 17 à 21 ms, rendre ses tampons
+8 à 9 (26 au pire). Avec la relecture, montrer coûte 2 ms de plus en 1360 × 768 et
+10 en 3840 × 2160, des deux côtés.
+
+- **Surfaces partagées** (`OP_SHARE`) : le client reçoit deux tampons dans une
+  mémoire de la carte et y peint. Il dit les zones repeintes (`OP_DAMAGE`,
+  répondu aussitôt) ; la carte les copie elle-même dans l'image privée de la
+  surface au début de l'image suivante, et ne dessine que celle-ci. Les zones
+  sont jugées dans `opaled`, puis encore par la carte ; 64 en attente et 16
+  surfaces partagées au plus. Refusé, ou service plus ancien : la copie.
+- **Rendre et redemander** (`OP_UNSHARE`) : une surface recouverte rend ses
+  tampons, son image reste. En 3840 × 2160 **une seule surface plein écran est
+  partagée à la fois** : la séance en tient 192 Mio, dont un peu plus de 158 dans
+  ce cas. Les autres passent par la copie, sans erreur.
+- **Jamais partagées** : les surfaces du système, et celles créées avec `PROTEGEE`.
+  C'est au bureau de le dire : `opaled` ne sait pas ce que montre une fenêtre.
+- **Reprise** : oubli, « tout oublier », tampons rendus, fin de séance. Le noyau
+  l'ôte à tous et le confirme, la carte efface, puis détruit. Pas confirmée, la
+  carte est tenue pour perdue et la séance finit.
+- **Survivre à la reprise** (`opale_memoire::Pretee`) : y écrire après est une faute
+  de page. La seule routine qui y peint se la fait rendre par le noyau
+  (`thread_set_fault_handler`) et dit `Refus::Reprise`. Elle vérifie que la faute
+  vient d'elle **et** qu'elle est dans la projection prêtée ; toute autre, des
+  pixels du bureau absents par exemple, arrête le processus. Le noyau en dit
+  l'adresse si la page manque ; une écriture refusée sur une page lisible arrête
+  le processus sans la dire.
+- **Le client reçoit lire, écrire et projeter**, pas le droit de confier plus loin.
+- **Le modèle du client** (`silex/presente/src/partage.rs`) : l'issue est jugée au
+  mot près d'après la surface demandée (`image::partagee`), la poignée fermée
+  même sur un refus, la projection faite et retirée en boucle, sa plage mise de
+  côté si le noyau ne confirme pas le retrait.
+- **Fermer efface** : `OP_CLOSE` fait d'abord ce que fait « tout oublier », et ne
+  répond `OK` que si tout est effacé. Une séance muette, remplacée ou dont le
+  moteur meurt ne l'est toujours pas.
+- **Oublier efface toujours** : une surface oubliée ou remplacée pendant une image
+  était détruite sans être recouverte. Elle l'est maintenant à la fin de l'image,
+  avec sa mémoire partagée, avant d'être détruite. De même pour les tampons rendus
+  (`OP_UNSHARE`), détruits jusqu'ici même si leur effacement était refusé. Tant que
+  la carte refuse de recouvrir, rien n'est détruit et elle ne sert plus.
+- **Des zéros visibles avant d'être prêtés** : une barrière vers l'hôte suit
+  l'effacement d'une mémoire partagée. Un prêt auquel le pilote ne répond pas
+  perd la carte, au lieu de passer pour un refus.
+- **Essais neufs** : `silex/essais/partage.py` (`OPALE_ESSAI=mort`), un client
+  hostile puis la mort du moteur pendant qu'il peint ; la faute rattrapée jouée
+  aussi sur l'hôte, par un vrai signal, tous registres brouillés.
+- **Mesurer sans l'hôte** : `egl-headless`, l'affichage du banc, relit tout l'écran à
+  chaque image (2 ms en 1360 × 768, 10 ms en 3840 × 2160). `mesure.py` garde
+  ce mode, où il juge trois images (après la copie, après le partage, après des
+  tampons redemandés et repeints d'une couleur neuve), et gagne
+  `MESURE_SANS_RELECTURE=1`, où il n'en juge aucune ; il dit lequel a servi. Les
+  chiffres des versions d'avant sont **avec** relecture. La médiane d'une série
+  paire est la plus haute des deux mesures centrales.
+
 ## 0.13.3 — 2026-12-26 · « Copier sans attendre »
 
 Sujet sensible (mémoire partagée avec la carte, tailles venues du bureau). Rien
